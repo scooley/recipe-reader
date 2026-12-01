@@ -1,0 +1,40 @@
+nsgName: pdf-trial
+dryRun: false
+pruneUndeclared: false
+rules:
+  - name: deny-inbound
+    priority: 100
+    direction: Inbound
+    access: Deny
+    protocol: "*"
+    sourceAddressPrefixes: ["*"]
+    sourcePortRanges: ["*"]
+    destinationAddressPrefixes: ["*"]
+    destinationPortRanges: ["*"]
+  - name: deny-platform-dns
+    priority: 100
+    direction: Outbound
+    access: Deny
+    protocol: "*"
+    sourceAddressPrefixes: ["*"]
+    sourcePortRanges: ["*"]
+    destinationAddressPrefixes: [AzurePlatformDNS]
+    destinationPortRanges: ["*"]
+  - name: deny-metadata
+    priority: 110
+    direction: Outbound
+    access: Deny
+    protocol: "*"
+    sourceAddressPrefixes: ["*"]
+    sourcePortRanges: ["*"]
+    destinationAddressPrefixes: [AzurePlatformIMDS]
+    destinationPortRanges: ["*"]
+  - name: deny-outbound
+    priority: 120
+    direction: Outbound
+    access: Deny
+    protocol: "*"
+    sourceAddressPrefixes: ["*"]
+    sourcePortRanges: ["*"]
+    destinationAddressPrefixes: ["*"]
+    destinationPortRanges: ["*"]

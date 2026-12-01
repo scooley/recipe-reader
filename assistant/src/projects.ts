@@ -7,7 +7,9 @@ import {
   StorageUncertain,
 } from "./errors.ts";
 import type { ObjectStore, StorageOptions } from "./storage.ts";
+import type { PatternReviewResult, PatternReviewStop } from "./preparation.ts";
 import {
+  assertImportSettled,
   assertSourceWrite,
   registerSourceWrite,
   sealSourceArtifacts,
@@ -49,13 +51,30 @@ export interface Source {
   textPath: string;
   pdfPath?: string;
   available: boolean;
+  referencePath?: string;
+  reviewPath?: string;
+  manifestPath?: string;
+  preparation?: {
+    status: PatternReviewResult["status"];
+    coverageBasis: "model-reported-not-independently-verified";
+    reviewedPages: number[];
+    unreviewedPages: number[];
+    findingCount: number;
+    stopReason: PatternReviewStop;
+  };
+}
+
+export interface SourcePayload {
+  key: string;
+  bytes: Uint8Array;
+  type: string;
 }
 
 export interface Project {
   schema: 2;
   id: string;
   title: string;
-  status: "open" | "completed" | "deleting";
+  status: "preparing" | "open" | "completed" | "deleting";
   revision: number;
   createdAt: string;
   updatedAt: string;
@@ -63,6 +82,7 @@ export interface Project {
   modifications: Modification[];
   sourceFence: SourceFence;
   source?: Source;
+  preparationAttemptId?: string;
 }
 
 export interface PublicProject {
@@ -80,6 +100,7 @@ export interface PublicProject {
     label: string;
     checkedAt: string;
     available: boolean;
+    preparation?: Source["preparation"];
   } | null;
 }
 
@@ -106,6 +127,9 @@ function assertId(id: string): void {
 }
 
 function publicProject(project: Project): PublicProject {
+  if (project.status === "preparing") {
+    throw new HttpError(404, "not_found", "Project is not published");
+  }
   return {
     id: project.id,
     title: project.title,
@@ -122,6 +146,9 @@ function publicProject(project: Project): PublicProject {
         label: project.source.label,
         checkedAt: project.source.checkedAt,
         available: project.source.available,
+        ...(project.source.preparation
+          ? { preparation: project.source.preparation }
+          : {}),
       }
       : null,
   };
@@ -174,6 +201,8 @@ function validFence(
         String(write.publication),
       ) || !("cleanup" in write) ||
       !["pending", "cleaned"].includes(String(write.cleanup)) ||
+      ("sandboxCleanup" in write &&
+        !["pending", "cleaned"].includes(String(write.sandboxCleanup))) ||
       !("artifacts" in write) || !Array.isArray(write.artifacts) ||
       !write.artifacts.length || write.artifacts.length > 200
     ) return false;
@@ -206,7 +235,8 @@ function parseRecord(bytes: Uint8Array): Project {
       project.schema !== 2 || !("id" in project) ||
       typeof project.id !== "string" ||
       !("revision" in project) || !Number.isSafeInteger(project.revision) ||
-      !("status" in project) || !["open", "completed", "deleting"].includes(
+      !("status" in project) ||
+      !["preparing", "open", "completed", "deleting"].includes(
         String(project.status),
       ) ||
       !("progress" in project) || !Array.isArray(project.progress) ||
@@ -335,7 +365,9 @@ export class Projects {
       const saved = await this.store.get(path);
       if (!saved) continue;
       const project = parseRecord(saved.bytes);
-      if (project.status !== "deleting") projects.push(publicProject(project));
+      if (project.status !== "deleting" && project.status !== "preparing") {
+        projects.push(publicProject(project));
+      }
     }
     return projects.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
   }
@@ -437,6 +469,22 @@ export class Projects {
       }
     }
     throw new StorageConflict("Active-project pointer changed repeatedly");
+  }
+
+  private async requireSettledPreparation(project: Project): Promise<void> {
+    if (project.status !== "open" || !project.source?.referencePath) return;
+    if (!project.preparationAttemptId) {
+      throw new HttpError(
+        503,
+        "invalid_record",
+        "Project import identity is missing",
+      );
+    }
+    await assertImportSettled(
+      this.store,
+      project.id,
+      project.preparationAttemptId,
+    );
   }
 
   async reportProgress(
@@ -744,6 +792,313 @@ export class Projects {
     return { text: decode(stored.bytes), revision: project.revision };
   }
 
+  async beginPreparation(
+    id: string,
+    title: string,
+    write: SourceWrite,
+    options: StorageOptions,
+  ): Promise<void> {
+    assertId(id);
+    const timestamp = this.now().toISOString();
+    const project: Project = {
+      schema: 2,
+      id,
+      title: requireText(title, "title", 120),
+      status: "preparing",
+      revision: 1,
+      createdAt: timestamp,
+      updatedAt: timestamp,
+      progress: [],
+      modifications: [],
+      sourceFence: registerSourceWrite({ open: true, writes: [] }, write),
+      preparationAttemptId: write.id,
+    };
+    parseRecord(markdown(project));
+    await this.store.put(recordPath(id), markdown(project), "text/markdown", {
+      ifNoneMatch: true,
+    }, options);
+  }
+
+  async preparationProject(
+    id: string,
+    attemptId: string,
+    options?: StorageOptions,
+  ): Promise<PublicProject | null> {
+    const saved = await this.store.get(recordPath(id), options);
+    if (!saved) return null;
+    const project = parseRecord(saved.bytes);
+    if (project.id !== id) {
+      throw new HttpError(
+        503,
+        "invalid_record",
+        "Stored project ID does not match",
+      );
+    }
+    const write = project.sourceFence.writes.find((item) =>
+      item.id === attemptId
+    );
+    return write?.publication === "published" &&
+        project.source?.referencePath ===
+          `${sourcePrefix(id)}${attemptId}/reference.json`
+      ? publicProject(project)
+      : null;
+  }
+
+  async publishPreparation(
+    id: string,
+    attemptId: string,
+    source: Source,
+    payloads: SourcePayload[],
+    options: StorageOptions,
+  ): Promise<PublicProject> {
+    const prefix = `${sourcePrefix(id)}${attemptId}/`;
+    if (
+      !payloads.length || payloads.length > 200 ||
+      payloads.some((item) =>
+        !item.key.startsWith(prefix) || item.key.includes("..") ||
+        !item.bytes.length
+      ) || new Set(payloads.map((item) => item.key)).size !== payloads.length ||
+      [
+        source.textPath,
+        source.pdfPath,
+        source.referencePath,
+        source.reviewPath,
+        source.manifestPath,
+      ].some((key) => !payloads.some((item) => item.key === key))
+    ) {
+      throw new HttpError(
+        422,
+        "invalid_preparation",
+        "Preparation artifact set is incomplete",
+      );
+    }
+    const initial = await this.load(id, options);
+    const write = assertSourceWrite(
+      initial.project.sourceFence,
+      attemptId,
+      this.now(),
+    );
+    if (initial.project.status !== "preparing" || initial.project.source) {
+      throw new HttpError(
+        409,
+        "source_exists",
+        "Preparation is no longer unpublished",
+      );
+    }
+    const artifacts = payloads.map((item) => ({
+      key: item.key,
+      size: item.bytes.length,
+      sha256: sha256(item.bytes),
+    }));
+    if (
+      write.artifacts.some((item) =>
+        !artifacts.some((next) =>
+          item.key === next.key && item.sha256 === next.sha256 &&
+          item.size === next.size
+        )
+      )
+    ) {
+      throw new HttpError(
+        422,
+        "artifact_mismatch",
+        "Registered source changed during preparation",
+      );
+    }
+    const registered: Project = {
+      ...initial.project,
+      sourceFence: {
+        ...initial.project.sourceFence,
+        writes: initial.project.sourceFence.writes.map((item) =>
+          item.id === attemptId
+            ? { ...item, artifacts, sandboxCleanup: "cleaned" as const }
+            : item
+        ),
+      },
+    };
+    parseRecord(markdown(registered));
+    await this.store.put(
+      recordPath(id),
+      markdown(registered),
+      "text/markdown",
+      {
+        ifMatch: initial.etag,
+      },
+      options,
+    );
+    const verify = async () => {
+      const current = await this.load(id, options);
+      assertSourceWrite(current.project.sourceFence, attemptId, this.now());
+      if (current.project.status !== "preparing" || current.project.source) {
+        throw new HttpError(
+          409,
+          "source_exists",
+          "Preparation is no longer unpublished",
+        );
+      }
+      return current;
+    };
+    for (let index = 0; index < payloads.length; index++) {
+      const payload = payloads[index];
+      await writeSourceArtifact(
+        this.store,
+        artifacts[index],
+        payload.bytes,
+        payload.type,
+        async () => {
+          await verify();
+        },
+        options,
+      );
+    }
+    const current = await verify();
+    return await this.save(
+      {
+        ...current.project,
+        status: "open",
+        source,
+        sourceFence: {
+          ...current.project.sourceFence,
+          writes: current.project.sourceFence.writes.map((item) =>
+            item.id === attemptId
+              ? { ...item, publication: "published" as const }
+              : item
+          ),
+        },
+      },
+      current.etag,
+      options,
+    );
+  }
+
+  async discardPreparation(
+    id: string,
+    attemptId: string,
+    options: StorageOptions,
+  ): Promise<PublicProject | null> {
+    for (let pass = 0; pass < 3; pass++) {
+      const published = await this.preparationProject(id, attemptId, options);
+      if (published) return published;
+      const saved = await this.store.get(recordPath(id), options);
+      if (!saved) {
+        const timestamp = this.now().toISOString();
+        try {
+          await this.store.put(
+            recordPath(id),
+            markdown({
+              schema: 2,
+              id,
+              title: "Discarded preparation",
+              status: "deleting",
+              revision: 1,
+              createdAt: timestamp,
+              updatedAt: timestamp,
+              progress: [],
+              modifications: [],
+              sourceFence: { open: false, writes: [] },
+              preparationAttemptId: attemptId,
+            }),
+            "text/markdown",
+            { ifNoneMatch: true },
+            options,
+          );
+        } catch (error) {
+          if (error instanceof StorageConflict) continue;
+          throw error;
+        }
+        return null;
+      }
+      const project = parseRecord(saved.bytes);
+      if (
+        project.id === id && project.status === "deleting" &&
+        project.preparationAttemptId === attemptId &&
+        !project.sourceFence.open &&
+        project.sourceFence.writes.length === 0 && !project.source
+      ) return null;
+      if (
+        project.id !== id || project.status !== "preparing" ||
+        project.sourceFence.writes.length !== 1 ||
+        project.sourceFence.writes[0].id !== attemptId
+      ) {
+        throw new HttpError(
+          503,
+          "invalid_record",
+          "Preparation ownership is inconsistent",
+        );
+      }
+      try {
+        await this.store.put(
+          recordPath(id),
+          markdown({
+            ...project,
+            sourceFence: {
+              open: false,
+              writes: project.sourceFence.writes.map((item) => ({
+                ...item,
+                publication: "failed",
+                sandboxCleanup: "cleaned",
+              })),
+            },
+          }),
+          "text/markdown",
+          { ifMatch: saved.etag },
+          options,
+        );
+      } catch (error) {
+        if (error instanceof StorageConflict) continue;
+        throw error;
+      }
+      await this.removeSources(id, options);
+      const current = await this.load(id, options);
+      await this.store.remove(recordPath(id), current.etag, options);
+      return null;
+    }
+    throw new StorageConflict("Preparation changed repeatedly during cleanup");
+  }
+
+  async sourcePage(id: string, page: number): Promise<Uint8Array> {
+    const { project } = await this.load(id);
+    if (
+      !Number.isSafeInteger(page) || page < 1 || page > 50 ||
+      project.status !== "open" || !project.sourceFence.open ||
+      !project.source?.available || !project.source.manifestPath
+    ) {
+      throw new HttpError(404, "not_found", "Source page is unavailable");
+    }
+    const write = project.sourceFence.writes.find((item) =>
+      item.publication === "published" &&
+      item.artifacts.some((artifact) =>
+        artifact.key === project.source?.manifestPath
+      )
+    );
+    const artifact = write?.artifacts.find((item) =>
+      item.key === `${sourcePrefix(id)}${write.id}/pages/${page}.png`
+    );
+    if (!artifact || artifact.size > 8 * 1024 * 1024) {
+      throw new HttpError(404, "not_found", "Source page is unavailable");
+    }
+    const stored = await this.store.get(artifact.key);
+    if (
+      !stored || stored.bytes.length !== artifact.size ||
+      sha256(stored.bytes) !== artifact.sha256
+    ) {
+      throw new HttpError(
+        503,
+        "invalid_source",
+        "Source page failed its integrity check",
+      );
+    }
+    await this.requireActive(id);
+    const current = (await this.load(id)).project;
+    if (
+      current.status !== "open" || !current.sourceFence.open ||
+      !current.source?.available
+    ) {
+      throw new HttpError(404, "not_found", "Source access is closed");
+    }
+    this.checkRevision(current, project.revision);
+    return stored.bytes;
+  }
+
   async requireAttachable(id: string, revision: unknown): Promise<void> {
     const { project } = await this.load(id);
     this.checkRevision(project, revision);
@@ -756,15 +1111,18 @@ export class Projects {
     }
   }
 
-  private async removeSources(id: string): Promise<void> {
-    const { project } = await this.load(id);
+  private async removeSources(
+    id: string,
+    storageOptions?: StorageOptions,
+  ): Promise<void> {
+    const { project } = await this.load(id, storageOptions);
     if (project.sourceFence.open) {
       throw new Error("Source fence must be closed before cleanup");
     }
     const keys = project.sourceFence.writes.flatMap((write) =>
       write.artifacts.map((artifact) => artifact.key)
     );
-    const options = { signal: AbortSignal.timeout(10_000) };
+    const options = storageOptions ?? { signal: AbortSignal.timeout(10_000) };
     await sealSourceArtifacts(this.store, keys, options);
     const current = (await this.load(id, options)).project;
     const settled = current.sourceFence.writes.filter((write) =>
@@ -775,7 +1133,7 @@ export class Projects {
     }, options);
     if (
       current.sourceFence.writes.some((write) =>
-        write.publication === "pending"
+        write.publication === "pending" || write.sandboxCleanup === "pending"
       )
     ) {
       throw new HttpError(
@@ -846,6 +1204,14 @@ export class Projects {
   async complete(id: string, revision: unknown): Promise<PublicProject> {
     const { project, etag } = await this.load(id);
     this.checkRevision(project, revision);
+    await this.requireSettledPreparation(project);
+    if (project.status === "preparing") {
+      throw new HttpError(
+        409,
+        "preparation_pending",
+        "Use import-attempt cleanup before publication",
+      );
+    }
     if (project.status === "deleting") {
       throw new HttpError(409, "project_deleting", "Project is being deleted");
     }
@@ -882,6 +1248,13 @@ export class Projects {
   ): Promise<{ deleted: true }> {
     const { project, etag } = await this.load(id);
     this.checkRevision(project, revision);
+    if (project.status === "preparing") {
+      throw new HttpError(
+        409,
+        "preparation_pending",
+        "Use import-attempt cleanup before publication",
+      );
+    }
     if (confirmTitle !== project.title) {
       throw new HttpError(
         400,
@@ -889,6 +1262,7 @@ export class Projects {
         "Type the exact project title to delete it",
       );
     }
+    await this.requireSettledPreparation(project);
     if (project.status !== "deleting") {
       try {
         await this.store.put(

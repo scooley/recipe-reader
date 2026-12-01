@@ -1,8 +1,9 @@
 # Layout-Aware Pattern Working Instructions
 
 * **Author:** @scooley
-* **Status:** Phase 1 foundations and offline Phase 2 converter/artifact validation implemented; sandbox/model integration and release checks pending
+* **Status:** Phase 1 foundations, offline Phase 2 converter/review and partial Phase 3 injected PDF service publication/recovery implemented; live integrations and release checks pending
 * **Date:** 2026-11-24
+* **Hosting update (UTC):** 2026-11-28; ACI with NAT-free Blob handoff selected as the target; revised runtime contract and Azure verification pending
 * **Predecessor:** [Concept brief](./concepts_brief.md)
 * **Review:** [Consolidated findings](./consolidated_review_report.md)
 * **Resolution:** [Major repairs](./goldfish_review_report.md)
@@ -21,8 +22,20 @@ physical work. Discuss an unclear scope with the user, including whether they
 mean customizations, corrections, or both. Notes and reported progress retain
 their existing meanings.
 
-Convert acquired PDFs with heuristic PyMuPDF inside a managed Azure Container
-Apps Sandbox with outbound access denied. Use bounded Azure model review and
+Convert acquired PDFs with heuristic PyMuPDF inside a credential-separated
+managed worker. The owner selected one-shot ACI with Blob handoff, no NAT as the
+target, short-lived per-document tokens and verified TLS against MITM. An
+external network boundary must deny all converter internet access and unrelated
+private traffic. Only scoped private PDF/output transfer and explicitly
+allowlisted, content-free health/security signals are permitted. The owner
+confirmed that output includes Markdown plus bounded page images and extraction
+evidence. Provider startup/image pulls must not enable runtime internet access.
+An independent orphan-cleanup timer with a five-minute target is permitted; unknown
+cleanup still blocks admission/publication and the request remains bounded to
+105 seconds. See the [ACI handoff decision and release gates](./converter_isolation_research.md#d-one-shot-aci-worker-with-nat-free-blob-handoff).
+NAT-free Azure support/startup is unverified. The Sandbox-specific sections below
+describe the existing injected checkpoint, not an enabled ACI implementation.
+Use bounded Azure model review and
 targeted assistance, not whole-document generative transcription. Voice uses the
 active project's reference sections and active changes. Preview shows these
 together with original pages and specific unresolved issues.
@@ -32,8 +45,30 @@ existing-route source-write fencing are implemented. The offline Phase 2 slice
 adds a content-agnostic PyMuPDF4LLM/PyMuPDF worker, hash-locked dependencies, an
 unbuilt image definition, and injected-reader artifact validation. Fixed paths
 and bounds are execution contracts; pattern-specific values are test fixtures,
-not converter logic. Managed sandbox/model integration, persisted working
-instructions and preview are not implemented. See the
+not converter logic. An injected Deno lifecycle controller now persists ownership
+and cleanup receipts, verifies required isolation observations before input,
+and keeps admission blocked while remote outcomes are uncertain. An offline
+preparation preview now preserves page evidence and validates complete line-ID
+section proposals without rewriting text or claiming reviewed coverage. Its
+fallback is raw page grouping, not verified logical instruction order. Persistent
+model budgeting and injected review-only orchestration now preserve source text,
+validate citations and reader impact, and retain explicit model-reported coverage
+and required quality triage. No live model adapter, paid call, or private-source
+transmission is implemented or authorized. A partial Phase 3 service path now
+registers hidden PDF projects before sandbox transfer, stages complete immutable
+evidence and review findings, and publishes only after verified sandbox cleanup.
+Owner-only import receipts reconcile lost replies without repeating paid work;
+cleanup fences late writes and preserves published evidence. A service admission
+record spans conversion/review/publication, all sharing one parent deadline.
+Selected-project page images and explicit review summaries are exposed through
+the injected API. Legacy PDF attachments remain unchanged until the all-call-site
+cutover. Size interpretation, HTML preparation, working-instruction/addition APIs
+and browser preview remain pending. Fake-transport
+coverage is not Azure isolation proof. Official SDK 1.0.0-beta.1 passes offline
+Deno imports/types but lacks safe bounded/cancellable file reads and complete
+isolation observations for that previous Sandbox candidate; its live adapter
+remains blocked. These SDK gaps do not establish ACI limitations. Managed worker/model
+integration and the final working-instruction view are not implemented. See the
 [converter status and unresolved gates](../../assistant/converter/README.md).
 No deployment, paid test, license purchase, or sample transmission is authorized.
 
@@ -93,8 +128,9 @@ completed.
   merged instruction document, version undo/redo, or selective history replay.
 * Interpreting pattern content as permission to invoke tools, change agent rules,
   fetch links, acquire credentials, or change project state.
-* A durable conversion queue, background preparation jobs, scheduled cleanup
-  agent, shared-source reference counting, or a general importer framework.
+* A durable conversion queue, background preparation jobs, shared-source reference
+  counting, or a general importer framework. The permitted independent ACI
+  cleanup timer must never convert, retry, review or publish.
 * Ravelry authentication/acquisition, a replacement LiveKit client, or changes to
   purchase/access rights. Existing disabled Ravelry routes remain disabled.
 * Mandatory preview approval, unvalidated correctness percentages, or whole
@@ -247,6 +283,19 @@ Model self-review and silence are not correctness guarantees. Keep unreviewed
 coverage separate from identified ambiguity. Preserve every original line; page
 furniture may be excluded from guidance flow without deleting raw evidence.
 
+Model use during preparation is review-only: report coverage and cited,
+impact-bearing findings, not rewritten pattern text or automatic repairs. Every
+finding requires quality triage; model attribution to the source cannot exempt
+it. Reproduce suspected converter gaps with public-safe synthetic inputs, search
+for existing issues, and file/update a fix or investigation issue in this
+repository when actionable. Record source-only or non-actionable dispositions.
+Link each actionable gap to a regression and verify the outcome before closure.
+Never publish private pattern content or model-generated observations verbatim
+automatically, and never report simulated findings as real discoveries. The
+selected heuristic aligned-column case is tracked in
+[#5](https://github.com/scooley/recipe-reader/issues/5), separately from the
+default-layout/rotation work in #4.
+
 Known unresolved passages remain reference material, not usable instructions.
 Resolve them from evidence/conversation before guidance; willingness to proceed
 alone does not resolve a reading. Unrelated passages remain available. Deactivating
@@ -254,6 +303,13 @@ a correction reopens dependent issues; deactivating an adaptation never changes
 what work was reported.
 
 ### Managed sandbox boundary
+
+**Existing checkpoint:** The contract here and the SandboxGroup-specific plan
+below describe the original transport. The later ACI/Blob decision above permits
+short-lived exact-blob SAS credentials and independent cleanup instead of
+provider-enforced expiry. It does not permit general outbound access, weakened
+TLS checks or project-write credentials. Revise this boundary explicitly for
+ACI rather than manufacturing the old inspection fields.
 
 Use a fresh Azure Container Apps Sandbox per PDF attempt, not a Python sidecar.
 Its image contains only the fixed converter and pinned dependencies. No application
@@ -278,8 +334,11 @@ Delete the sandbox and all attempt-associated snapshots; stopping can retain dat
 Keep cleanup receipts until disappearance is confirmed. A failed/uncertain delete
 blocks new sandbox preparation under the shared admission record and is visible
 to the owner. Request/recovery calls perform cleanup; no background queue is added.
-Platform-enforced expiry/termination after controller failure must be verified
-before release; a client timeout or advertised idle suspension is not proof.
+For this original transport, platform-enforced expiry/termination after controller
+failure must be verified before release; a client timeout or advertised idle
+suspension is not proof. For ACI, the owner instead accepted an independent
+five-minute orphan-cleanup target, with explicit overdue/uncertain cleanup;
+this is not a hard retention SLA.
 If the platform cannot meet bounded execution/retention, stop for an owner decision.
 
 See [isolation research](./converter_isolation_research.md) for documented controls
@@ -464,6 +523,7 @@ Completion/deletion
 | Automatic latest-wins overlapping changes | Can silently discard intent. Require explicit supersession or clarify conflicts. |
 | Python sidecar in the app | Does not establish per-container identity isolation. Owner selected managed sandboxes with denied egress after documented investigation. |
 | Separate converter app | Separates identity but does not itself block outbound traffic; adds service authentication/network controls. Not selected. |
+| One-shot ACI with Blob handoff | Selected as the next hosting target on 2026-11-28 UTC: no NAT, short-lived exact-blob tokens, verified TLS and independent cleanup. Runtime integration and NAT-free platform verification remain pending. |
 | Custom in-process Linux sandbox | Requires maintained syscall/filesystem policies and verified host support. Not selected over managed isolation. |
 | Durable background queue or automatic retry job | Owner selected request-bound work; failed measurements require another decision, not a silent switch. |
 | Self-hosted or reserved generative model | Adds operations/capacity commitments. Use candidate Azure Global Standard pay-per-token inference. |
@@ -483,6 +543,11 @@ approval supersedes three choices in the first approved design:
 * Saving a default no longer generates size-focused text. Original sizes remain
   available; voice uses saved context and explicit scoped additions.
 * Managed deny-egress sandboxes replace the same-app Python sidecar.
+
+The later ACI/Blob decision supersedes the SandboxGroup hosting, credential-free
+file-transfer and provider-expiry choices for that candidate. It preserves
+immutable evidence, review-only model use, the request deadline and blocked
+publication/admission on uncertain cleanup. It does not authorize deployment.
 
 The new-project default rule, explicit selection, imported size/start boundary,
 notes/progress meaning, section-based reads, monthly shared allowance, model
@@ -577,14 +642,18 @@ non-root, hash-locked dependencies, Linux amd64, source-free image. No service
 HTTP app, model downloads, user files, identity secrets or package caches.
 Deployment imports this image as a fixed sandbox disk image.
 
-**Create `assistant/src/converter.ts`.** Define injected SandboxTransport for
+**Create `assistant/src/sandbox.ts`; keep artifact validation in
+`assistant/src/converter.ts`.** Define injected SandboxTransport for
 create/reconcile/policy verification, write/read bounded files, execute fixed
 command, and delete/reconcile sandbox and associated snapshots. Implement with
 the documented official TypeScript SandboxGroupClient; reuse ManagedIdentityCredential
 and endpointForRegion, not source-provided URLs or a shell/CLI wrapper.
 Select and pin a released SDK version matching the documented operations, then
-check its types/Deno compatibility before enabling transport. Registry metadata
-lookup failed during research; no version or runtime validation is claimed here.
+check its types/Deno compatibility before enabling transport. Offline inspection
+and fake-HTTP assessment of 1.0.0-beta.1 confirmed Deno imports/types, but found
+buffered file reads that ignore cancellation options and missing isolation
+observation fields. No live adapter or production SDK dependency is enabled;
+see the [SDK gate](../../assistant/converter/README.md#official-sdk-gate).
 Unavailable/incompatible SDK APIs block integration, not permission to invent
 endpoints or fall back to the sidecar.
 

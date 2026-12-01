@@ -352,9 +352,118 @@ evidence and full-page PNGs preserving diagrams and overlays. A separate
 TypeScript boundary validates source-bound manifests and serially checks page
 artifacts. Synthetic fixtures cover columns, short generic text, all-size
 values, rotation, and visual evidence; they are not hard-coded conversion rules.
-This does not yet implement the managed sandbox transport or evidence
-publication. Python dependencies use the Microsoft package proxy and a
-SHA-256-only lock.
+No live Azure transport is enabled. The owner selected ACI with NAT-free Blob
+handoff as the next target, with no converter internet access, short-lived
+tokens, verified TLS and independent
+cleanup. The [handoff decision and release gates](../specs/layout-aware-patterns/converter_isolation_research.md#d-one-shot-aci-worker-with-nat-free-blob-handoff)
+separate that choice from unverified Azure support/startup. The previous Sandbox
+SDK blocker is not an ACI limitation. An injected service path now
+publishes validated PDF evidence; the production entry point does not enable it.
+Python dependencies use the Microsoft package proxy and a SHA-256-only lock.
+
+A separate [synthetic Azure network spike](../specs/layout-aware-patterns/converter_isolation_research.md#authorized-network-spike-2026-11-28-utc)
+started a parser-free ACI container without NAT and recorded no successful tested
+public/DNS/metadata connections. Its disposable resource group was deleted and
+absence verified. Blob transfer, private registry access, independent cleanup
+and production timing remain unverified; no PDF was uploaded or production
+service changed.
+
+The Deno-side `src/sandbox.ts` controller now provides an injected lifecycle
+boundary without adding state to the Python worker. It conditionally admits one
+attempt, persists content-free ownership/recovery receipts, verifies isolation
+before input transfer, and confirms sandbox/snapshot disappearance before
+releasing admission. Unknown creation/deletion outcomes remain blocked for
+explicit recovery; neither retries nor recovery repeat conversion. This path is
+exercised with fake transports only. The new import API uses it through
+dependency injection, not through an enabled production Azure client. See the
+[lifecycle contract and SDK blockers](converter/README.md#sandbox-lifecycle-boundary).
+
+`src/preparation.ts` now builds an offline, explicitly unreviewed PDF preview
+from validated converter output. It preserves raw Markdown, lines, link flags,
+and full-page extraction/image references independently of proposed section
+order. The default groups raw lines by page without claiming logical reading
+order. Optional section maps must account for every original line exactly once;
+they can reorder references but cannot rewrite text or claim reviewed coverage.
+Visual-only pages remain referenced and unreviewed. Size labels are not
+inferred; all-size values and units remain verbatim in the source lines.
+Automatic logical section discovery, size interpretation, HTML preparation, and
+the browser's reference-plus-additions preview are not implemented yet.
+
+`reviewPdf` adds an offline, injected review-only path. It sends full-page
+images and converter evidence, never asks for rewritten instructions, and
+accepts only exact source citations, specific reader impact, and model-reported
+coverage. Findings become unresolved reference issues without changing source
+text. Review uses at most three calls, ten images per call, 128,000 conservative
+input tokens and 8,000 completion tokens including reasoning, with a 30-second
+call deadline and ten seconds left for persistence/cleanup. It reviews
+additional unseen pages only, never retries an uncertain call, and leaves
+incomplete text/visual coverage explicit. Refusals, filtering, truncation,
+invalid evidence, missing usage, and transport uncertainty cannot become
+successful review. `reviewed` means complete model-reported coverage, not
+independently verified correctness or resolution of the reported issues.
+
+`src/model-budget.ts` reserves the shared $25 UTC-month allowance through
+conditional Blob writes at `state/model-budget/YYYY-MM.json`, using injected
+prices and complete token envelopes. It settles once, retains full reservations
+for unknown usage, and uses recoverable release-before-reserve month handoffs
+without holding both months. Accounting discrepancies freeze new model calls
+across months. Ledgers contain only call IDs, prices, counts and accounting
+state, never pattern content. The allowance controls admission, not Azure's
+invoice. Verified deployment prices, image/token accounting, and the actual
+managed-identity Azure adapter are still release gates; only simulated model
+responses have been used.
+
+**Service integration checkpoint:** `POST /v1/projects/from-pdf` accepts an
+owner-page multipart `file` and retained `importId` UUID. `createApp` can
+receive `pdfPreparation` with a sandbox transport/immutable image and optional
+review transport/prices. Without that injected dependency, this new route
+returns `503 pdf_preparation_unavailable`; it never falls back to the legacy
+parser. No environment flag, live client, cloud resource, or private-source
+upload was enabled. The existing text-only attachment and HTML routes remain
+unchanged.
+
+`PdfImports` registers a hidden project/source fence before transfer and holds
+`state/preparation/import-admission.json` across conversion, review and
+publication. The sandbox's separate admission guards remote-resource cleanup.
+Both stages share one 105-second parent deadline, with a ten-second cleanup
+reserve. Only complete, hash-verified artifacts are staged under the project's
+registered source prefix; original extraction bytes retain their manifest
+hashes. The root becomes visible after sandbox cleanup and artifact
+verification, without changing active selection. Public source metadata includes
+review coverage and finding counts; publication is not proof of correct
+instructions. Model call identities are persisted in the owning receipt before
+dispatch.
+
+Owner-only `GET /v1/import-attempts`, `GET /v1/import-attempts/{id}` and
+`POST /v1/import-attempts/{id}/cleanup` expose content-free recovery. Listing is
+bounded to 20 UUID-ordered receipts per page. Reusing an import UUID never
+repeats conversion or model work; changed input/name conflicts. Cleanup
+reconciles lost publication replies, preserves referenced evidence, and retains
+admission on uncertainty. Failed staged writes are fenced and sealed; an
+unacknowledged root creation leaves a content-free hidden tombstone to reject
+late creation. Receipt pruning/tombstone expiry are not implemented.
+Authenticated selected-project `source-pages/{page}` serves verified PNGs to the
+owner, never the agent token. Completion/deletion waits for confirmed import
+cleanup, then removes registered PDF evidence and review findings; concurrent
+deletion cannot discard an unconfirmed publication's recovery proof. `/readyz`
+reports process/config/client initialization only and performs no remote or
+model work.
+
+**Converter quality feedback:** every review finding requires triage, even when
+the model attributes it to the source. Its attribution is not proof. Retain the
+private evidence and reader impact, reproduce with a synthetic case, search
+existing GitHub issues, then file or update a fix/investigation issue when a
+converter gap is actionable. Record source-only or non-actionable dispositions
+rather than filing cosmetic bugs. Link the issue to a regression and verify the
+fix before closure; do not mark a model suspicion confirmed automatically.
+Findings are source-derived content and stay under registered project cleanup
+keys. Do not copy them to global telemetry or publish model text, private
+patterns, screenshots, or identifying hashes to GitHub automatically; no GitHub
+credentials or publisher were added to the service. The independently reproduced
+heuristic-column gap is tracked in
+[#5](https://github.com/scooley/recipe-reader/issues/5), with an
+expected-failure ordering regression plus a passing marker-preservation check.
+Simulated review findings are not reported as real bugs.
 
 Existing source attachment now registers destination hashes and keys before I/O,
 uses empty placeholders followed by exact-ETag content writes, and verifies
@@ -371,12 +480,14 @@ cannot safely read schema-2 records either.
 
 **Complex PDFs remain unsupported.** The current text-only parser stays in place
 until the sandbox converter and all production PDF call sites can switch
-together. Shared admission, full attempt recovery/retention, persisted
-document/addition publication, the sandbox/model clients, and preview remain
-later work. No new cloud resources, model calls, private samples, or deployments
-are part of this slice. All licensing, isolation, performance, accuracy and cost
-release gates remain outstanding. The converter image and Linux resource limits
-are unverified because the local Docker daemon was unavailable.
+together. The injected PDF service path is a partial Phase 3 checkpoint, not a
+production cutover. Wiring every legacy/copy/HTML preparation path into the same
+admission protocol, receipt pruning, working-instruction/addition APIs, the live
+sandbox/model clients, and browser preview remain later work. No new cloud
+resources, model calls, private samples, or deployments are part of this slice.
+All licensing, isolation, performance, accuracy and cost release gates remain
+outstanding. The converter image and Linux resource limits are unverified
+because the local Docker daemon was unavailable.
 
 ### Commands
 

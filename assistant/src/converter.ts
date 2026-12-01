@@ -47,7 +47,11 @@ export interface PageEvidence {
 
 export interface ConvertedPdf {
   manifest: ConverterManifest;
-  pages: { evidence: PageEvidence; image: Uint8Array }[];
+  pages: {
+    evidence: PageEvidence;
+    extraction: Uint8Array;
+    image: Uint8Array;
+  }[];
 }
 
 // The sandbox transport must enforce maximumBytes while streaming, not after buffering.
@@ -361,11 +365,11 @@ export async function readConvertedPdf(
   let rawCharacters = 0;
   for (const page of manifest.pages) {
     signal.throwIfAborted();
-    const extraction = await read(
+    const extraction = (await read(
       page.extraction.path,
       page.extraction.size,
       signal,
-    );
+    )).slice();
     signal.throwIfAborted();
     verifyBytes(extraction, page.extraction);
     const evidence = parsePage(extraction, page.page, manifest.pages.length);
@@ -375,11 +379,16 @@ export async function readConvertedPdf(
       0,
     );
     if (Math.max(textCharacters, rawCharacters) > MAX_CHARACTERS) invalid();
-    const image = await read(page.image.path, page.image.size, signal);
+    const image = (await read(page.image.path, page.image.size, signal))
+      .slice();
     signal.throwIfAborted();
     verifyBytes(image, page.image);
     verifyPng(image, page.image);
-    pages.push({ evidence, image });
+    pages.push({
+      evidence,
+      extraction,
+      image,
+    });
   }
   if (
     textCharacters !== manifest.textCharacters ||

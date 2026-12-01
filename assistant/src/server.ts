@@ -2,6 +2,14 @@ import { type Access, Auth } from "./auth.ts";
 import { type Config, parseJson } from "./config.ts";
 import { HttpError, requireObject, requireRevision } from "./errors.ts";
 import { Projects } from "./projects.ts";
+import { PdfImports } from "./operations.ts";
+import { ModelBudget, type ModelPrices } from "./model-budget.ts";
+import type { PatternReviewTransport } from "./assistance.ts";
+import {
+  SandboxConverter,
+  type SandboxImage,
+  type SandboxTransport,
+} from "./sandbox.ts";
 import {
   extractPdf,
   fetchPage,
@@ -89,10 +97,7 @@ async function bodyJson(request: Request): Promise<Record<string, unknown>> {
   return requireObject(parseJson<unknown>(text));
 }
 
-async function uploadForm(request: Request): Promise<{
-  revision: number;
-  file: File;
-}> {
+async function pdfForm(request: Request): Promise<FormData> {
   const type = request.headers.get("content-type") ?? "";
   if (!/^multipart\/form-data;\s*boundary=/i.test(type)) {
     throw new HttpError(
@@ -112,7 +117,26 @@ async function uploadForm(request: Request): Promise<{
   } catch {
     throw new HttpError(400, "invalid_input", "Invalid multipart upload");
   }
+  return form;
+}
+
+function pdfFile(form: FormData): File {
   const file = form.get("file");
+  if (!(file instanceof File)) {
+    throw new HttpError(400, "invalid_input", "Provide a PDF file");
+  }
+  if (file.size > MAX_PDF_BYTES) {
+    throw new HttpError(413, "body_too_large", "PDF exceeds 25 MiB");
+  }
+  return file;
+}
+
+async function uploadForm(request: Request): Promise<{
+  revision: number;
+  file: File;
+}> {
+  const form = await pdfForm(request);
+  const file = pdfFile(form);
   const rawRevision = form.get("expectedRevision");
   if (
     !(file instanceof File) || typeof rawRevision !== "string" ||
@@ -133,10 +157,28 @@ async function uploadForm(request: Request): Promise<{
 export function createApp(
   config: Config,
   store: ObjectStore,
-  options: { auth?: Auth; pageTransport?: PageTransport } = {},
+  options: {
+    auth?: Auth;
+    pageTransport?: PageTransport;
+    pdfPreparation?: {
+      transport: SandboxTransport;
+      image: SandboxImage;
+      review?: { transport: PatternReviewTransport; prices: ModelPrices };
+    };
+  } = {},
 ): (request: Request) => Promise<Response> {
   const auth = options.auth ?? new Auth(config);
   const projects = new Projects(store);
+  const pdf = options.pdfPreparation;
+  const imports = new PdfImports(
+    store,
+    projects,
+    pdf ? new SandboxConverter(store, pdf.transport, pdf.image) : null,
+    {
+      transport: pdf?.review?.transport ?? null,
+      budget: pdf?.review ? new ModelBudget(store, pdf.review.prices) : null,
+    },
+  );
   const authorize = async (request: Request, access: Access): Promise<void> => {
     await auth.authorize(request, access);
   };
@@ -147,6 +189,41 @@ export function createApp(
 
     if (method === "GET" && path === "/healthz") {
       return json({ status: "ok" });
+    }
+    if (method === "GET" && path === "/readyz") {
+      return json({ status: "ready" });
+    }
+    if (method === "POST" && path === "/v1/projects/from-pdf") {
+      await authorize(request, "page");
+      const form = await pdfForm(request);
+      const file = pdfFile(form);
+      const result = await imports.start(
+        form.get("importId"),
+        new Uint8Array(await file.arrayBuffer()),
+        file.name,
+        request.signal,
+      );
+      return json(result, result.replayed ? 200 : 201);
+    }
+    if (method === "GET" && path === "/v1/import-attempts") {
+      await authorize(request, "page");
+      return json(
+        await imports.list(url.searchParams.get("after") ?? undefined),
+      );
+    }
+    const importMatch = path.match(
+      /^\/v1\/import-attempts\/([^/]+)(\/cleanup)?$/,
+    );
+    if (
+      importMatch && ((method === "GET" && !importMatch[2]) ||
+        (method === "POST" && importMatch[2]))
+    ) {
+      await authorize(request, "page");
+      return json(
+        importMatch[2]
+          ? await imports.cleanup(importMatch[1])
+          : await imports.get(importMatch[1]),
+      );
     }
     if (method === "GET" && path === "/manage/config.json") {
       return json({
@@ -259,6 +336,15 @@ export function createApp(
         await authorize(request, "voice");
         await projects.requireActive(id);
         return json(await projects.sourceText(id));
+      }
+      const sourcePage = operation.match(/^source-pages\/([1-9]\d?)$/);
+      if (method === "GET" && sourcePage) {
+        await authorize(request, "page");
+        await projects.requireActive(id);
+        const bytes = await projects.sourcePage(id, Number(sourcePage[1]));
+        return new Response(new Uint8Array(bytes), {
+          headers: { ...baseHeaders, "content-type": "image/png" },
+        });
       }
       if (method === "POST" && operation === "source") {
         await authorize(request, "page");

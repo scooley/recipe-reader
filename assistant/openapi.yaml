@@ -45,6 +45,143 @@ paths:
                   authenticated: { const: true }
                   syntheticOnly: { const: true }
         default: { $ref: "#/components/responses/Error" }
+  /readyz:
+    get:
+      operationId: readiness
+      security: []
+      responses:
+        "200":
+          description: Configuration and required clients initialized; no remote or paid probe work. Optional PDF/model capabilities may remain unavailable.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [status]
+                properties:
+                  status: { const: ready }
+  /v1/projects/from-pdf:
+    post:
+      operationId: import_pattern_pdf
+      security: [{ EntraToken: [] }]
+      description: >-
+        Request-bound sandbox conversion and optional review. Requires an injected,
+        verified sandbox transport; the production entry point does not configure
+        one and returns 503. No legacy-parser fallback. Retain the import UUID and
+        identical file/name after any lost response. Replays never repeat conversion
+        or model work. Hidden preparation roots are published only after complete
+        evidence staging and confirmed sandbox cleanup; selection is unchanged.
+        A published attempt with pending cleanup requires explicit cleanup recovery.
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              required: [importId, file]
+              properties:
+                importId: {
+                  type: string,
+                  format: uuid,
+                  pattern: "^[0-9a-f-]{36}$",
+                }
+                file: {
+                  type: string,
+                  format: binary,
+                  description: "PDF bytes, at most 25 MiB.",
+                }
+      responses:
+        "201": { $ref: "#/components/responses/PdfImport" }
+        "200": { $ref: "#/components/responses/PdfImport" }
+        default: { $ref: "#/components/responses/Error" }
+  /v1/import-attempts:
+    get:
+      operationId: list_import_attempts
+      security: [{ EntraToken: [] }]
+      description: Content-free recovery receipts, up to 20 in lexical UUID order. Does not retry work.
+      parameters:
+        - in: query
+          name: after
+          schema: { type: string, format: uuid }
+      responses:
+        "200":
+          description: Bounded receipts and an exclusive continuation cursor; null when complete.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [attempts, nextCursor]
+                properties:
+                  attempts:
+                    type: array
+                    maxItems: 20
+                    items: { $ref: "#/components/schemas/ImportAttempt" }
+                  nextCursor: { type: [string, "null"], format: uuid }
+        default: { $ref: "#/components/responses/Error" }
+  /v1/import-attempts/{attemptId}:
+    parameters:
+      - {
+          in: path,
+          name: attemptId,
+          required: true,
+          schema: { type: string, format: uuid },
+        }
+    get:
+      operationId: get_import_attempt
+      security: [{ EntraToken: [] }]
+      description: Confirm publication from the project root even after a lost response. No source text, fingerprints, model output, or storage/resource paths.
+      responses:
+        "200":
+          description: Current recovery status; an unpublished project ID is withheld.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ImportAttempt" }
+        default: { $ref: "#/components/responses/Error" }
+  /v1/import-attempts/{attemptId}/cleanup:
+    parameters:
+      - {
+          in: path,
+          name: attemptId,
+          required: true,
+          schema: { type: string, format: uuid },
+        }
+    post:
+      operationId: cleanup_import_attempt
+      security: [{ EntraToken: [] }]
+      description: >-
+        Cleanup-only reconciliation; never uploads, converts, reviews, or deletes
+        published evidence. Cannot interrupt an unexpired preparation. Unknown
+        resource or storage outcomes keep admission blocked and recovery pointers.
+      responses:
+        "200":
+          description: Confirmed cleanup status; published source remains owned by its project.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [attempt]
+                properties:
+                  attempt: { $ref: "#/components/schemas/ImportAttempt" }
+        default: { $ref: "#/components/responses/Error" }
+  /v1/projects/{id}/source-pages/{page}:
+    parameters:
+      - { $ref: "#/components/parameters/ProjectId" }
+      - {
+          in: path,
+          name: page,
+          required: true,
+          schema: { type: integer, minimum: 1, maximum: 50 },
+        }
+    get:
+      operationId: get_source_page
+      security: [{ EntraToken: [] }]
+      description: Selected, open project only. Returns a verified full-page PNG; never an agent token, arbitrary storage key, or bearer URL.
+      responses:
+        "200":
+          description: Authenticated page image with no-store caching.
+          content:
+            image/png:
+              schema: { type: string, format: binary }
+        default: { $ref: "#/components/responses/Error" }
   /v1/state:
     get:
       operationId: get_state
@@ -54,7 +191,7 @@ paths:
   /v1/projects:
     get:
       operationId: list_projects
-      description: Lookup only; does not switch the active project. Deleting records are hidden.
+      description: Lookup only; does not switch the active project. Preparing and deleting records are hidden.
       responses:
         "200":
           description: Saved projects, latest updated first. No source text or Blob URLs.
@@ -360,6 +497,17 @@ components:
             properties:
               description: { type: string, minLength: 1 }
   responses:
+    PdfImport:
+      description: Confirmed publication, or an identical published replay. Check cleanup and preparation coverage; publication does not prove correct instructions.
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [attempt, project, replayed]
+            properties:
+              attempt: { $ref: "#/components/schemas/ImportAttempt" }
+              project: { $ref: "#/components/schemas/Project" }
+              replayed: { type: boolean }
     Project:
       description: Current confirmed project record and revision; no source text or Blob path.
       content:
@@ -388,14 +536,52 @@ components:
         403 wrong user/scope/caller; 404 unknown project/source/operation;
         409 stale revision/selection conflict/closed project/source replacement;
         413 request too large; 415 unsupported content; 422 unusable/incomplete
-        source or redirect; 500 internal error; 501 disabled Ravelry;
+        source or redirect; 429 preparation admission busy; 500 internal error; 501 disabled Ravelry;
         502 upstream/partial or uncertain storage operation; 503 invalid or
-        unavailable stored state. Never assume a write failed before commit.
+        unavailable stored state or sandbox capability; 504 preparation deadline.
+        Never assume a write failed before commit.
         Reload on an uncertain outcome. Errors include no secrets or source text.
       content:
         application/json:
           schema: { $ref: "#/components/schemas/Error" }
   schemas:
+    ImportAttempt:
+      type: object
+      required: [id, projectId, status, cleanup, startedAt, deadline, errorCode]
+      properties:
+        id: { type: string, format: uuid }
+        projectId: { type: [string, "null"], format: uuid }
+        status: { enum: [preparing, published, failed] }
+        cleanup: { enum: [pending, cleaned] }
+        startedAt: { type: string, format: date-time }
+        deadline: { type: string, format: date-time }
+        errorCode: { type: [string, "null"] }
+    PreparationSummary:
+      type: object
+      required: [
+        status,
+        coverageBasis,
+        reviewedPages,
+        unreviewedPages,
+        findingCount,
+        stopReason,
+      ]
+      description: Coverage and issues are explicit; model-reported coverage is not independent correctness proof.
+      properties:
+        status: { enum: [reviewed, partial, not-reviewed] }
+        coverageBasis: { const: model-reported-not-independently-verified }
+        reviewedPages: {
+          type: array,
+          maxItems: 50,
+          items: { type: integer, minimum: 1, maximum: 50 },
+        }
+        unreviewedPages: {
+          type: array,
+          maxItems: 50,
+          items: { type: integer, minimum: 1, maximum: 50 },
+        }
+        findingCount: { type: integer, minimum: 0, maximum: 200 }
+        stopReason: { type: string }
     Revision: { type: integer, minimum: 1, maximum: 9007199254740991 }
     ShortTextArray:
       type: array
@@ -437,6 +623,7 @@ components:
         label: { type: string }
         checkedAt: { type: string, format: date-time }
         available: { type: boolean }
+        preparation: { $ref: "#/components/schemas/PreparationSummary" }
     Project:
       type: object
       required:
@@ -486,3 +673,4 @@ components:
             deleted: { type: boolean }
             sourceDeleted: { type: boolean }
             requestId: { type: string, format: uuid }
+            attemptId: { type: string, format: uuid }
