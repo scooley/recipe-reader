@@ -12,21 +12,24 @@ until managed sandbox isolation is verified. Offline model flags are not a
 network security boundary.
 
 The owner selected one-shot ACI with NAT-free Blob handoff as the next hosting
-target. The [handoff decision](../../specs/layout-aware-patterns/converter_isolation_research.md#d-one-shot-aci-worker-with-nat-free-blob-handoff)
+target. The
+[handoff decision](../../specs/layout-aware-patterns/converter_isolation_research.md#d-one-shot-aci-worker-with-nat-free-blob-handoff)
 requires short-lived exact-blob tokens, HTTPS-only access with certificate and
 hostname verification, externally enforced no-internet access, bounded evidence,
-late-write protection, and independent
-cleanup targeting five minutes after expiry. No ACI adapter or cleanup timer is
-implemented or enabled. NAT-free supportability and the Blob/private-registry
-path still need verification; the existing Sandbox contract below is not a
-drop-in ACI contract.
+late-write protection, and independent cleanup targeting five minutes after
+expiry. Blob handoff helpers, a worker wrapper and a metadata-only cleanup job
+are implemented but not deployed or connected to an ACI adapter. NAT-free
+supportability and the Blob/private-registry path still need verification; the
+existing Sandbox contract below is not a drop-in ACI contract.
 
-An owner-authorized [parser-free Azure network spike](../../specs/layout-aware-patterns/converter_isolation_research.md#authorized-network-spike-2026-11-28-utc)
-started a digest-pinned Python image without NAT and observed timeouts/no replies
-for tested public, DNS and metadata destinations. The fixed `network_probe.py`
-is diagnostic code, not the converter entrypoint; it never receives PDFs or
-credentials. This does not verify Blob handoff, TLS/SAS handling or crash cleanup,
-and the roughly 108-second trial run does not meet the production timing gate.
+An owner-authorized
+[parser-free Azure network spike](../../specs/layout-aware-patterns/converter_isolation_research.md#authorized-network-spike-2026-11-28-utc)
+started a digest-pinned Python image without NAT and observed timeouts/no
+replies for tested public, DNS and metadata destinations. The fixed
+`network_probe.py` is diagnostic code, not the converter entrypoint; it never
+receives PDFs or credentials. This does not verify Blob handoff, TLS/SAS
+handling or crash cleanup, and the roughly 108-second trial run does not meet
+the production timing gate.
 
 ## Local checks
 
@@ -38,7 +41,7 @@ uv pip install --python assistant/converter/.venv/bin/python \
   --default-index https://packagefeedproxy.microsoft.io/pypi/simple/ \
   --require-hashes --only-binary=:all: -r assistant/converter/requirements.lock
 PYTHONDONTWRITEBYTECODE=1 assistant/converter/.venv/bin/python -B \
-  -m unittest discover -s assistant/converter -p converter_test.py
+  -m unittest discover -s assistant/converter -p '*test.py'
 ```
 
 The tests call the conversion function with temporary fixture paths. The actual
@@ -52,10 +55,76 @@ cleanup.
 
 The image build context is this directory, targeting Linux amd64. Its allowlist
 excludes tests, virtual environments, caches, and user PDFs. The Python base is
-digest-pinned, and installation uses the Microsoft package proxy. Docker was not
-running during this checkpoint, so the image, Linux memory limits, and XS
-sandbox performance have not been validated. Do not publish or deploy the image
-until the licensing and isolation gates below are resolved.
+digest-pinned, and installation uses the Microsoft package proxy. The Blob
+target now builds locally and runs a generated one-page fixture as UID/GID 10001
+with networking disabled, a read-only root filesystem and all capabilities
+dropped. The local container used one CPU/2 GiB; its conversion child retained
+the existing 512 MiB/25-second limits. This is not an exhaustion test or proof
+of ACI isolation, cold startup or production performance. Do not publish or
+deploy the image until the licensing and isolation gates below are resolved.
+
+## Blob handoff and independent cleanup
+
+The explicit `blob` image target runs `blob_worker.py`; the default build
+remains the original offline worker. The Blob target installs the trusted
+`worker` module in site-packages so isolated Python (`-I`) can import it without
+adding a writable script directory to its search path. The actual Linux image
+passed missing-configuration rejection and synthetic conversion, with its exact
+output bundle accepted by TypeScript. Blob HTTP was mocked for that local round
+trip; Azure transfer, TLS/SAS authorization and platform isolation still need
+their own checks.
+
+`../src/pdf-handoff.ts` reserves a never-reused per-attempt container before
+uploading input or minting tokens. The worker receives only HTTPS read access to
+`source.pdf` and create-only access to `result.tar`, expiring by the absolute
+work deadline (at most 95 seconds, rounded down to whole seconds). Signed
+configuration is for ACI `secureValue` only, never receipts, diagnostics or
+ordinary environment configuration. The wrapper removes it before spawning the
+converter child.
+
+The wrapper connects directly to the configured private endpoint IPv4 address,
+while TLS authenticates the canonical account hostname with certificate/hostname
+verification and TLS 1.2+. No DNS, proxy, redirect or insecure fallback is used.
+Input length/signature/hash are checked before parsing. Conversion retains the
+25-second child bound, with kill/reap on expiry. Output is bounded, uncompressed
+USTAR preserving exact manifest/extraction/PNG bytes; `../src/pdf-bundle.ts`
+reads it without filesystem extraction and reuses the existing evidence
+validator. Handled failures are explicit even though the wrapper exits zero to
+avoid ACI's documented nonzero-exit restart behavior. Exit zero alone never
+means success.
+
+Retirement deletes the entire temporary container, not reusable blob paths.
+Azure permits blob reads/writes for up to 30 seconds after accepting container
+deletion. The controller must durably record its deletion observation, wait at
+least 30 seconds, then observe the container and both blobs absent. Only trusted
+controller state may supply that observation; a caller timestamp is not proof.
+This establishes Blob retirement only, not ACI/provider-operation cleanup or
+permission to release admission or publish.
+
+`../src/pdf-cleanup-main.ts` is an independent, content-free reaper, not a
+second preparation pipeline. It validates complete owned inventories before
+deletion, skips unexpired attempts, retires containers before groups and
+surfaces uncertain or overdue outcomes. It never converts, reviews, retries
+conversion, publishes or releases admission. Its separate identity has container
+metadata-read/delete and ACI read/delete authority, no blob DataActions, SAS
+signing, group create/exec or project-store access.
+
+The undeployed `../infra/pdf-scratch.bicep` adds a separate scratch account,
+private endpoint and account-specific worker NSG; the NSG must still be
+associated with the delegated worker subnet and effective policy verified.
+`../infra/pdf-cleanup.bicep` defines the separate hosted job, manual by default.
+Build its Deno image from `assistant/` with `--target pdf-cleanup`; this target
+caches the cleanup entrypoint without building browser assets. Its local image
+loads frozen dependencies without networking and rejects missing identity or an
+unsafe resource-group scope. The default service image's browser build hit an
+unrelated esbuild registry download failure in this environment; the cleanup
+target does not require that download. No TLS verification was disabled. The
+job's one-minute schedule requires explicit opt-in after synthetic checks.
+Actual Azure permissions, SAS replay/expiry/late writes, controller-loss cleanup
+and external overdue/failure alerts remain unverified. No private PDF was
+uploaded. The 30-second retirement window also needs to fit the unchanged
+105-second parent deadline; the old ten-second cleanup reserve is not sufficient
+proof.
 
 ## Evidence contract
 

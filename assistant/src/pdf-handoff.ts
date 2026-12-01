@@ -4,11 +4,11 @@ import {
   generateBlobSASQueryParameters,
   SASProtocol,
   type UserDelegationKey,
-} from "@azure/storage-blob";
-import type { TokenCredential } from "@azure/identity";
+} from "npm:@azure/storage-blob@12.34.0";
+import type { TokenCredential } from "npm:@azure/identity@4.14.1";
 import { sha256 } from "./documents.ts";
 import { HttpError } from "./errors.ts";
-import { readPdfBundle } from "./pdf-bundle.ts";
+import { MAX_PDF_BUNDLE_BYTES, readPdfBundle } from "./pdf-bundle.ts";
 
 const idPattern =
   /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/;
@@ -142,6 +142,14 @@ export class PdfBlobHandoff {
         "Invalid or expired PDF work deadline",
       );
     }
+    workDeadline = Math.floor(workDeadline / 1000) * 1000;
+    if (workDeadline <= now) {
+      throw new HttpError(
+        503,
+        "pdf_handoff_deadline",
+        "PDF work deadline expired",
+      );
+    }
     if (
       source.length < 8 || source.length > 25 * 1024 * 1024 ||
       new TextDecoder().decode(source.subarray(0, 5)) !== "%PDF-"
@@ -230,11 +238,20 @@ export class PdfBlobHandoff {
         "PDF does not match its handoff receipt",
       );
     }
+    const remaining = Date.parse(receipt.expiresAt) - this.now();
+    if (remaining <= 0) {
+      throw new HttpError(
+        503,
+        "pdf_handoff_deadline",
+        "PDF work deadline expired",
+      );
+    }
+    const bounded = AbortSignal.any([signal, AbortSignal.timeout(remaining)]);
     return await readPdfBundle(
-      this.scratch.result(receipt, signal),
+      this.scratch.result(receipt, bounded),
       source,
       receipt.attemptId,
-      signal,
+      bounded,
     );
   }
 
@@ -348,12 +365,24 @@ export class AzurePdfScratch implements PdfScratch {
       );
     }
     try {
+      if (
+        response.contentLength === undefined || response.contentLength < 1024 ||
+        response.contentLength > MAX_PDF_BUNDLE_BYTES ||
+        (response.contentEncoding && response.contentEncoding !== "identity")
+      ) {
+        throw new HttpError(
+          502,
+          "invalid_conversion_bundle",
+          "Invalid result content headers",
+        );
+      }
       for await (const chunk of body) {
         signal.throwIfAborted();
         if (typeof chunk === "string") throw new Error("Expected bytes");
         yield chunk;
       }
-    } catch {
+    } catch (error) {
+      if (error instanceof HttpError) throw error;
       throw new HttpError(
         503,
         "pdf_blob_transport",

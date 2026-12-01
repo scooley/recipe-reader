@@ -354,19 +354,36 @@ artifacts. Synthetic fixtures cover columns, short generic text, all-size
 values, rotation, and visual evidence; they are not hard-coded conversion rules.
 No live Azure transport is enabled. The owner selected ACI with NAT-free Blob
 handoff as the next target, with no converter internet access, short-lived
-tokens, verified TLS and independent
-cleanup. The [handoff decision and release gates](../specs/layout-aware-patterns/converter_isolation_research.md#d-one-shot-aci-worker-with-nat-free-blob-handoff)
+tokens, verified TLS and independent cleanup. The
+[handoff decision and release gates](../specs/layout-aware-patterns/converter_isolation_research.md#d-one-shot-aci-worker-with-nat-free-blob-handoff)
 separate that choice from unverified Azure support/startup. The previous Sandbox
-SDK blocker is not an ACI limitation. An injected service path now
-publishes validated PDF evidence; the production entry point does not enable it.
-Python dependencies use the Microsoft package proxy and a SHA-256-only lock.
+SDK blocker is not an ACI limitation. An injected service path now publishes
+validated PDF evidence; the production entry point does not enable it. Python
+dependencies use the Microsoft package proxy and a SHA-256-only lock.
 
-A separate [synthetic Azure network spike](../specs/layout-aware-patterns/converter_isolation_research.md#authorized-network-spike-2026-11-28-utc)
-started a parser-free ACI container without NAT and recorded no successful tested
-public/DNS/metadata connections. Its disposable resource group was deleted and
-absence verified. Blob transfer, private registry access, independent cleanup
-and production timing remain unverified; no PDF was uploaded or production
-service changed.
+A separate
+[synthetic Azure network spike](../specs/layout-aware-patterns/converter_isolation_research.md#authorized-network-spike-2026-11-28-utc)
+started a parser-free ACI container without NAT and recorded no successful
+tested public/DNS/metadata connections. Its disposable resource group was
+deleted and absence verified. Blob transfer, private registry access,
+independent cleanup and production timing remain unverified; no PDF was uploaded
+or production service changed.
+
+The next offline slice adds `src/pdf-handoff.ts`, a private-IP/verified-TLS
+Python wrapper, strict bounded USTAR evidence reads and an independent
+metadata-only reaper. Each attempt gets its own temporary container and two
+short-lived user-delegation SAS capabilities: input read and result create.
+Container retirement requires a durable observation, at least 30 seconds of
+settling and container/blob absence checks; it does not release admission or
+prove ACI cleanup. The
+[converter handoff checkpoint](converter/README.md#blob-handoff-and-independent-cleanup)
+describes the protocol and the undeployed scratch/cleanup Bicep templates. The
+local Blob worker image converts a generated fixture as non-root with networking
+disabled; Blob HTTP was mocked and the exact output bundle was validated. The
+Deno `pdf-cleanup` image target avoids browser bundling and rejects unsafe
+startup settings. The cleanup job defaults to manual, not a running schedule.
+Azure handoff, least-privilege enforcement, external cleanup alerts and the
+unchanged 105-second end-to-end budget remain release gates.
 
 The Deno-side `src/sandbox.ts` controller now provides an injected lifecycle
 boundary without adding state to the Python worker. It conditionally admits one

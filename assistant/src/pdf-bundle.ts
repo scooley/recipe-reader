@@ -19,6 +19,7 @@ export async function readPdfBundle(
   attemptId: string,
   signal: AbortSignal,
 ): Promise<ConvertedPdf> {
+  source = source.slice();
   const iterator = stream[Symbol.asyncIterator]();
   let chunk: Uint8Array = new Uint8Array();
   let offset = 0;
@@ -122,7 +123,10 @@ export async function readPdfBundle(
         "timeout",
         "termination_uncertain",
       ];
-      if (value.status !== "failed" || !failures.includes(String(value.code))) {
+      if (
+        value.status !== "failed" || typeof value.code !== "string" ||
+        !failures.includes(value.code)
+      ) {
         invalid();
       }
       throw new HttpError(422, "pdf_worker_failed", "PDF conversion failed", {

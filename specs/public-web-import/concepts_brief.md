@@ -4,7 +4,10 @@
 
 **Date:** 2026-11-28
 
-**Status:** Clarification in progress. No Goldfish review has been authorized or run.
+**Status:** Authorized six-lens brainstorm completed on 2026-11-28. Confirmed
+choices remain in force; proposals and release gates below are not implementation
+approval. No production changes, provisioning, paid calls, source transmission,
+or automatic publication were authorized or performed by this brainstorm.
 
 ## Overview
 
@@ -29,6 +32,203 @@ working instructions. This establishes the intended content boundary; it does
 not establish that a deterministic extractor can always identify that boundary.
 
 ## Analysis
+
+### Six-lens synthesis and decision labels
+
+All six requested personas completed one independent fresh-context review,
+launched concurrently with no duplicate instances. Their normalized reports and
+the compact [reviewer-status/evidence record](reviewer_status_evidence.md) are in
+this folder. Read-only reviewers returned findings inline; the coordinator saved
+their reports. Evidence describes the current, partly unfinished checkout, not
+an implemented deployment. Existing unrelated worktree edits were not changed.
+
+Use these labels throughout the next design stage:
+
+- **Confirmed:** choices already approved in the anchored hypothesis or approved
+  PDF/HTML design. Brainstorm findings do not silently reopen them.
+- **Observed:** behavior or types present in the checkout, with cited evidence.
+  An implementation skeleton, fake transport, or diagnostic trial is not proof
+  of an enabled production adapter.
+- **Unimplemented contract:** approved behavior not yet enforced end to end.
+- **Proposal:** a possible minimal design direction, not a new requirement.
+- **Open decision / owner gate:** a choice or verification needed before the
+  corresponding implementation/release claim can be made. Owners below are
+  responsibility roles, not assigned people.
+
+### Three most important objections
+
+#### 🔴 B1 — Fresh browser execution has not passed timing or control gates
+
+**Confirmed:** a fresh separate least-privilege ACI group per web request, the
+105-second parent deadline, 120-second request window, cleanup reserve, one
+admission, no durable queue, independent cleanup, and no private-PDF sharing.
+**Observed:** existing worker requests hardcode PDF resources and deny-all
+egress; the checkout has no enabled ACI adapter/cleanup timer. A documented
+parser-free ACI diagnostic took roughly 108 seconds and used a different image
+and allowance. It is warning evidence, neither a browser benchmark nor proof
+that the concept cannot fit. Chromium's required sandbox/runtime properties
+have not been demonstrated by that Python trial.
+
+**Gate — infrastructure owner:** specify a bounded phase and control-verification
+plan covering creation, image startup, Chromium launch, finite navigation and
+readiness, capture, transfer, validation, optional review, publication, and
+cleanup. Preserve at least the approved ten-second persistence/cleanup reserve.
+Distinguish image properties, requested platform settings, and observed controls.
+Do not fabricate obsolete inspection observations, use `--no-sandbox`, add
+privilege/private networking, warm/reuse groups, queue preparation, or extend
+deadlines to make a test pass. Later live measurement needs separate authorization.
+Failure returns the concrete conflict to the owner, not an implicit new choice.
+
+Specify normal-page request, byte/decompression, navigation, interaction/scroll,
+output, CPU, memory, and time bounds separately from controls enforceable after
+worker compromise. Accepted residual outbound risk remains accepted; cooperative
+counters and exact-object credentials do not establish a hard outbound cost cap.
+Inventory handoff permissions/expiry and independently bound service ingestion.
+
+**Evidence:** `assistant/src/sandbox.ts:35–118`;
+`assistant/src/operations.ts:474–476`;
+`assistant/converter/README.md:14–29`;
+`extensions/models/aci_pdf_trial.ts:200–239`;
+`../layout-aware-patterns/layout_aware_patterns.md:305–312,438–457`.
+
+#### 🔴 B2 — Preservation cannot prove selection or recover uncaptured content
+
+**Observed:** current HTML extraction discards whole subtrees, substitutes image
+alt text, and uses length/challenge heuristics. Exactly-once extracted-line checks
+only account for what survived. A missing ingredient group, component recipe,
+diagram, or continuation may leave no passage to cite or withhold. A model cannot
+review evidence it never receives. Neither rendering success, summary fluency,
+positive feedback, nor complete review coverage certifies source completeness.
+
+**Gate — product/application owners:** choose a bounded supported page/state and
+essential-visual contract; define inspectable evidence and missing-content issue
+targets. Reuse section/dependency targets when there is no passage, falling back
+to project scope only when narrower impact cannot be established. If the task's
+dependencies make all guidance unresolved, say so; do not promise a usable
+remainder that does not exist. Explicitly acknowledge unknown omissions.
+
+**Proposal:** begin with one single-page shape and fixed captured state. Retain a
+bounded capture/selection record distinguishing acquired evidence, selected
+working references, detectable exclusions/unavailable content, preservation
+checks, advisory coverage, and unresolved dependencies. This is context on shared
+evidence, not a new framework or mandatory schema. Do not retain an unlimited
+whole website. Decline essential-visual or interaction needs outside the approved
+slice rather than silently dropping them. The motivating site has not been shown
+to satisfy this proposed profile. Static-first and embedded-data paths remain
+proposals, not approved extraction strategy.
+
+Keep selection, faithful preservation, and operational authority independent.
+Necessary supporting material need not use imperative wording; legitimate
+appliance-programming instructions are not automatically attacks. Whatever the
+classifier selects or misses, source text can never authorize assistant actions.
+
+**Evidence:** `assistant/src/sources.ts:363–405`;
+`assistant/src/preparation.ts:56–87,601–633`;
+`assistant/src/documents.ts:11–34,217–247`;
+`../layout-aware-patterns/layout_aware_patterns.md:279–284`.
+
+#### 🔴 B3 — Browser acquisition alone will not enforce shared usable guidance
+
+**Unimplemented contract:** the approved HTML preparation, working-instruction/
+addition APIs, and final working view are not all implemented. Voice currently
+receives complete stored source text through `Projects.sourceText`, not a view
+that applies active additions and excludes unresolved targets. Saving review
+findings therefore does not itself enforce the confirmed guidance boundary.
+
+**Gate — application owner:** identify shared working-view enforcement and the
+preview/voice cutover as prerequisites before claiming unresolved content is
+unavailable for guidance. Reuse document/addition/issue helpers; preserve separate
+immutable reference access. No URL-specific approval system or blanket new
+whole-document review is proposed. This identifies existing-contract work, not
+permission to edit the approved PDF design during brainstorming.
+
+**Evidence:** `../layout-aware-patterns/layout_aware_patterns.md:43–71,459–479`;
+`assistant/src/server.ts:335–338`; `assistant/src/projects.ts:764–792`;
+`assistant/src/documents.ts:48–63,493–502`.
+
+### Other prioritized gaps and shared implementation opportunities
+
+#### 🟡 M1 — Extend narrow evidence seams; keep acquisition policies separate
+
+The contract is shared, but current types are PDF-shaped: manifest modes,
+numbered page images, page-based review citations, PDF paths, and publication
+payload checks. Web references already require zero PDF pages and null line-page
+values. **Proposal:** agree minimal immutable capture identity/state and web
+citations, then extend existing preparation/review/publication at those seams.
+Do not disguise browser screenshots as PDF source pages, create fake PDF paths,
+weaken PDF validators, or introduce a plugin registry or duplicate controller.
+
+| Reuse existing implementation | Necessary extension or qualification |
+| --- | --- |
+| Immutable references, additions, issues and dependency scopes | Define web omission/capture citations; enforce shared working view. |
+| Admission, receipts, replay, hashing, conditional writes and atomic publication | Remove only proven PDF artifact assumptions; preserve uncertain-attempt reconciliation and deletion fences. |
+| ModelBudget and bounded advisory loop | Narrow relevance/summary/feedback contract changes, explicit coverage and stop reasons; no unbudgeted second path. |
+| Registered private storage and cleanup | Include source-derived feedback and late-write fencing; arbitrary Markdown paths do not inherit ownership. |
+| Fake transport, injected clock and MemoryStore | Extend offline failure cases; these cannot verify ACI startup or containment. |
+| Worker lifecycle concepts | Keep PDF offline policies strict; truthful browser-specific resources, network policy and runtime observations remain unimplemented. |
+
+**Evidence:** `assistant/src/converter.ts:24–54`;
+`assistant/src/assistance.ts:14–31`; `assistant/src/projects.ts:847–873`;
+`assistant/src/operations.ts:89–192,451–655`;
+`assistant/src/model-budget.ts:37–39,162–169`;
+`assistant/tests/sandbox.test.ts:81–115,235–249`.
+
+#### 🟡 M2 — Private Markdown intake needs a deletion-safe lifecycle
+
+**Confirmed:** positive/corrective feedback and model-assisted Markdown improvement
+opportunities apply to both converters, for later human review only. **Open —
+storage/application owners:** private runtime location, readers, ownership,
+retention, size/count bounds, retry identity, save failure, and completion/deletion
+behavior. Evidence links, filenames, user observations and expected-behavior prose
+can themselves disclose private source content. Register source-derived records
+under equivalent write fences/cleanup; test in-flight writes against deletion.
+
+Distinguish observation capture, later human disposition, safe reproduction, and
+eventual regression/issue work. Markdown intake defers triage; it does not erase
+the approved PDF quality-triage obligation or turn every suspicion into a defect.
+Only deliberately source-independent, human-reviewed engineering material should
+be considered for survival beyond source deletion. Expired evidence becomes
+unavailable, not a reason to retain private copies. No automatic issue publication,
+fix, training, deployment, queue, or improvement worker follows from capture.
+
+Keep actual praise, user observations, model suspicion, verified defects,
+adaptations, and project corrections distinct. Praise of one section is not
+whole-source validation. Acknowledge correction and improvement capture separately.
+Decide behavior when model budget/time or storage is unavailable; do not silently
+lose supplied feedback or add background retries. Exact fallback remains open.
+
+**Evidence:** `assistant/src/projects.ts:1114–1143,1204–1238`;
+`assistant/src/operations.ts:89–160`;
+`../layout-aware-patterns/layout_aware_patterns.md:198–204,286–294`.
+
+#### 🟡 M3 — Capture state, review aids and clarification need honest semantics
+
+**Proposal:** define “deterministic” as a bounded versioned software procedure,
+not identical live-page results across visits. Record selected state, version,
+viewport/locale where relevant, and capture identity; align text and visuals to
+one frozen capture where feasible. Conflicting structured/displayed variants,
+unstable readiness, unsupported interaction and limit exhaustion need explicit
+outcomes. Refresh must not silently overwrite immutable evidence.
+
+Current discrepancy review does not already provide positive feedback, explicit
+off-task relevance assessment, or the requested tight summary. **Open — product/
+application owners:** evidence supplied, summary producer, spoken/visual modality,
+budget/deadline use, and unavailable-review fallback. A summary is a cited review
+aid over the full instructions, never replacement guidance or completeness proof.
+Disclose capture outcome, reviewed/unreviewed scope, stop reason and unresolved
+issues separately; no finding is not approval.
+
+Targeted clarification asks for an actual missing fact/state choice, identifies
+affected scope and usable remainder, and permits inspection or leaving the issue
+unresolved. “Continue anyway” cannot resolve an unclear reading. Apply attributable
+additions only when the answer genuinely resolves it. Distinguish startup failure,
+incomplete capture, review unavailable, and uncertain publication; reconcile the
+same uncertain attempt rather than automatically repeating acquisition.
+
+**Evidence:** `assistant/src/assistance.ts:4–12,55–68,79–121`;
+`assistant/src/preparation.ts:169–205,240–327,576–595`;
+`assistant/src/operations.ts:637–643`;
+`../layout-aware-patterns/layout_aware_patterns.md:299–303,459–477`.
 
 ### Evidence checked
 
@@ -253,7 +453,29 @@ acquisition, noisy-page selection, evidence compatibility, and the shared
 Markdown improvement backlog. Preserve accepted isolation and common lifecycle
 choices unless concrete feasibility evidence requires an owner decision.
 
-Before delegation, present a short working hypothesis and obtain explicit
-readiness confirmation. Subsequent Goldfish findings and related artifacts
-belong in this folder. This file is not an implementation plan, a security
-verification, or approval to provision infrastructure.
+Readiness was explicitly confirmed and the six-lens brainstorm is complete;
+do not repeat that authorization ceremony. Findings and related artifacts remain
+in this folder. Staging below is proposed design work, not authorization to edit
+production code or the existing PDF design:
+
+1. **Product owner:** select the smallest supported page/state/visual profile and
+   unsupported outcomes; decide omission scoping and concise clarification/review
+   presentation. Do not assume the motivating page is already supported.
+2. **Application owner:** identify existing working-view prerequisites and narrow
+   evidence/review/publication changes. Keep PDF validators and acquisition
+   isolation intact; define compatibility tests rather than a new framework.
+3. **Storage owner:** settle private Markdown ownership, retention, deletion,
+   source-free dispositions, limits, and budget/save-failure behavior for both
+   converters. Keep intake separate from project correction and later triage.
+4. **Technical lead:** specify offline fixture cases for missing ingredient groups,
+   component recipes/continuations, diagrams, ambiguous candidates, inconsistent
+   servings/units, legitimate equipment-programming text, partial/skipped review,
+   timeout, uncertain publication, late ACI creation and feedback/deletion races.
+   No such tests or production changes were performed by this brainstorm.
+5. **Infrastructure owner, separately authorized later:** verify actual browser
+   control support and end-to-end cold-start feasibility, including slow/failing
+   paths and independent cleanup. Return conflicts to the owner without silently
+   changing approved limits or isolation choices.
+
+This file is a concept brief, not an implementation plan, verified containment
+claim, guarantee of source completeness, or approval to provision infrastructure.

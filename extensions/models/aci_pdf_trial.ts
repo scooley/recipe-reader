@@ -1,5 +1,10 @@
 import { z } from "npm:zod@4.3.6";
 import {
+  BlobProbeArgumentsSchema,
+  BlobProbeReceiptSchema,
+  runBlobProbe,
+} from "./aci_pdf_blob_probe.ts";
+import {
   armToken,
   az,
 } from "../../.swamp/pulled-extensions/@dougschaefer/azure/models/azure/_helpers.ts";
@@ -377,6 +382,13 @@ export const behavior = {
   version: "2026.11.28.1",
   globalArguments: z.strictObject({}),
   resources: {
+    blobProbe: {
+      description:
+        "Synthetic-only private Blob capability and network trial; no tokens, PDF contents or publication authority",
+      schema: BlobProbeReceiptSchema,
+      lifetime: "7d",
+      garbageCollection: 10,
+    },
     probe: {
       description:
         "Content-free synthetic network probe receipt; negative connectivity is not full containment proof",
@@ -393,6 +405,12 @@ export const behavior = {
     },
   },
   methods: {
+    runBlobProbe: {
+      description:
+        "Exercise <=95-second production handoff grants in a parser-free ACI probe on the exact owned trial network, then retire Blob and ACI resources; never enables production uploads",
+      arguments: BlobProbeArgumentsSchema,
+      execute: runBlobProbe,
+    },
     runProbe: {
       description:
         "Start a single parser-free NAT-free ACI network probe only after verifying the dedicated trial network; never upload PDFs or retry creation",

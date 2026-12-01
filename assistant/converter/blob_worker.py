@@ -44,7 +44,7 @@ def configuration(encoded, now=None):
     try:
         value = json.loads(encoded)
         expected = {"schema", "attemptId", "account", "endpointIp", "expiresAt", "sourceSize", "sourceSha256", "inputUrl", "resultUrl"}
-        if not isinstance(value, dict) or set(value) != expected or value["schema"] != 1:
+        if not isinstance(value, dict) or set(value) != expected or type(value["schema"]) is not int or value["schema"] != 1:
             fail("invalid_handoff")
         if str(uuid.UUID(value["attemptId"])) != value["attemptId"]:
             fail("invalid_handoff")
@@ -146,7 +146,8 @@ def bundle(config, code, output, target):
     with tarfile.open(fileobj=target, mode="w", format=tarfile.USTAR_FORMAT) as archive:
         def add(name, data):
             nonlocal total
-            total += len(data)
+            if name != "result.json":
+                total += len(data)
             if total > worker.MAX_ARTIFACTS:
                 fail("invalid_artifact")
             info = tarfile.TarInfo(name)
@@ -188,7 +189,12 @@ def main():
             stream.write(data)
         del data
         process = multiprocessing.get_context("spawn").Process(target=worker._child, args=(worker.INPUT, worker.OUTPUT))
-        code = worker.supervise(process)
+        try:
+            code = worker.supervise(process)
+        finally:
+            if process.is_alive():
+                process.kill()
+                process.join(1)
         if code == "termination_uncertain":
             fail(code)
         target = Path("/work/result.tar")
