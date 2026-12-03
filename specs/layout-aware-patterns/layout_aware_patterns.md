@@ -734,6 +734,25 @@ Python unittest with locked dependencies and bytecode disabled, assistant
 check/fmt/lint and targeted tests. Real Azure is not required for this checkpoint;
 unsupported SDK/platform claims remain explicit integration gates.
 
+**ACI lifecycle checkpoint:** `assistant/src/aci-pdf.ts` now supplies an injected
+ACI-specific controller through the shared `PdfConverter` interface. Ownership
+and exact account/network/image scope are persisted before remote side effects;
+policy/runtime observations fail closed, and unsettled provider operations or
+Blob retirement retain admission rather than permit publication. Recovery rejects
+a changed profile. The 105-second parent reserves 40 seconds for remote cleanup
+(including the 30-second Blob retirement observation) and 10 for service
+publication/review, leaving at most 55 seconds for work. Synthetic tests exercise
+authenticated upload, shared publication/replay, cancellation and uncertain
+creation/deletion. `assistant/src/aci-pdf-azure.ts` now implements authenticated,
+bounded ARM requests, strict resource inspection, durable scoped operation
+polling and ownership-checked deletion. Simulated ARM responses exercise the
+complete controller path. An explicit external isolation-evidence provider is
+required; affirmative policy defaults and private-registry authentication are
+not supplied. Lost responses without a persisted operation pointer remain
+unsettled even if resource reads return 404. No production startup enablement or
+deployment is included; live isolation, authorization, registry, handoff and
+timing remain release gates.
+
 ### Phase 3: Atomic project operations and external API
 
 **Read-side checkpoint (2026-12-03):** `working-instructions.ts` derives section

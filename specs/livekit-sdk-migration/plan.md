@@ -1,7 +1,7 @@
 # LiveKit SDK migration and integrated voice experience
 
-Status: Planning draft. No application changes or deployments authorized by this
-document.
+Status: Local development authorized on 2026-12-03, on `livekit-cli-migration`.
+Remote configuration, deployment, and paid trials remain approval-gated.
 
 Date: 2026-12-03
 
@@ -16,8 +16,8 @@ Date: 2026-12-03
   Builder configuration is not a requirement.
 
 The integrated page supersedes the earlier suggestion to use Agent Console as
-the initial everyday interface. Console remains a developer diagnostic tool.
-The detailed behaviors below are proposed defaults for implementation.
+the initial everyday interface. Console remains a developer diagnostic tool. The
+detailed behaviors below are proposed defaults for implementation.
 
 ## Architecture
 
@@ -25,7 +25,8 @@ Use three existing or narrowly scoped components:
 
 1. **Browser application:** extend the current source-management page with voice
    controls using `livekit-client`. Keep the existing lightweight TypeScript
-   frontend; do not introduce React, Next.js, an iframe, or a separate voice site.
+   frontend; do not introduce React, Next.js, an iframe, or a separate voice
+   site.
 2. **Application service:** keep the Deno service on Azure for owner sign-in,
    session credential issuance, source processing, and durable project records.
    Blob Storage remains authoritative; the browser and agent do not receive Blob
@@ -50,9 +51,11 @@ bridge, or a new general-purpose API.
 ## Everyday experience
 
 1. Open the application and sign in with Microsoft when needed.
-2. Show the saved active project by default, its source status, and last reported
-   progress. Browsing another project's details does not silently select it.
-3. Choose or create a project; attach a source if source-grounded help is needed.
+2. Show the saved active project by default, its source status, and last
+   reported progress. Browsing another project's details does not silently
+   select it.
+3. Choose or create a project; attach a source if source-grounded help is
+   needed.
 4. Click **Start talking**. This explicitly selects the displayed project and
    starts the conversation; remove the separate **Use for voice conversation**
    step.
@@ -67,8 +70,8 @@ Notes-only conversation can still proceed for an open project. Completed
 projects can be inspected as historical notes but cannot be selected as active.
 
 Retain explicit confirmation for project completion and exact-title confirmation
-for deletion. Move destructive controls away from the primary voice controls.
-Do not turn every ordinary progress report into an extra confirmation dialog.
+for deletion. Move destructive controls away from the primary voice controls. Do
+not turn every ordinary progress report into an extra confirmation dialog.
 
 No automatic microphone activation on page load. Handle denied permission,
 missing devices, blocked audio playback, and network failure with an actionable
@@ -91,9 +94,10 @@ Add a page-only `POST /v1/voice/session` operation:
 - Include explicit dispatch to the configured SDK agent in the signed room
   configuration. Use a fresh room for every new conversation: token dispatch
   applies only when a room is first created.
-- Return `201` with `server_url`, `participant_token`, and the selected project's
-  `id`, `title`, and `revision`. Return the repository's normal structured errors
-  for invalid, stale, unauthorized, closed, or unavailable requests.
+- Return `201` with `server_url`, `participant_token`, and the selected
+  project's `id`, `title`, and `revision`. Return the repository's normal
+  structured errors for invalid, stale, unauthorized, closed, or unavailable
+  requests.
 
 The browser may choose a project, not the LiveKit URL, room, participant
 identity, agent, deployment, grants, or arbitrary dispatch metadata. Reject
@@ -113,8 +117,8 @@ Secrets and access boundaries:
   browser memory and are never logged or placed in URLs.
 - The Python agent uses a server-side backend service token on named operations.
   Keep the existing separation between owner-only and agent-only operations.
-- Server-created job metadata is a routing hint, not proof of authorization.
-  The agent reloads state and the backend validates project access and revisions.
+- Server-created job metadata is a routing hint, not proof of authorization. The
+  agent reloads state and the backend validates project access and revisions.
 - Do not enable a public development token server, embed, or share link.
 - Token expiry is not a session-termination mechanism. Implement connection and
   agent cleanup explicitly; do not claim that a short TTL ends an existing call.
@@ -176,12 +180,14 @@ must still reject stale operations.
 Expected new application areas:
 
 - `voice-agent/`: Python package, locked dependencies, agent entrypoint, typed
-  backend client, focused tests, deployment configuration, and local instructions.
+  backend client, focused tests, deployment configuration, and local
+  instructions.
 - `assistant/src/voice.ts`: injectable LiveKit credential issuer and session
   request handling, without exposing a generic LiveKit administrative proxy.
 - `assistant/web/voice.ts`: browser media lifecycle and controls, separate from
   source-management form handling.
-- `assistant/tests/voice.test.ts`: token grants, dispatch, and request validation.
+- `assistant/tests/voice.test.ts`: token grants, dispatch, and request
+  validation.
 
 Expected existing integration points:
 
@@ -195,18 +201,22 @@ Expected existing integration points:
   [service deployment](../../assistant/infra/service.bicep), and
   [service documentation](../../assistant/README.md).
 
-The current page explicitly sets `microphone=()` and does not permit LiveKit
-connections in its Content Security Policy. Allow same-origin microphone use
-and the configured LiveKit connection origins on the application page; keep
-camera access denied. Add worker/media policy allowances only when the actual
-SDK requires them, without weakening script policy.
+The original page explicitly disabled the microphone and did not permit LiveKit
+connections in its Content Security Policy. The local implementation allows
+same-origin microphone use and the configured LiveKit connection origins while
+keeping camera access denied. Cloud origins also permit the corresponding
+`*.livekit.cloud` or `*.livekit.run` HTTPS/WebSocket endpoints: the pinned
+client SDK discovers regional URLs for failover. This is a reliability
+trade-off, not an authentication requirement; an exact regional-host allowlist
+would need maintenance as endpoints change. Custom hosts retain exact-origin
+policies. Script policy is not weakened.
 
 The current page's general action handler disables every button. Isolate voice
-controls so a slow upload, refresh, or save cannot disable Stop. Signing out must
-stop media and leave the room before completing the sign-out flow.
+controls so a slow upload, refresh, or save cannot disable Stop. Signing out
+must stop media and leave the room before completing the sign-out flow.
 
-The working tree contains substantial in-progress source-processing changes.
-Do not overwrite them or assume the deployed service matches this checkout.
+The working tree contains substantial in-progress source-processing changes. Do
+not overwrite them or assume the deployed service matches this checkout.
 Reconcile source contracts with their final implementation before wiring tools.
 
 ## Delivery sequence
@@ -215,13 +225,14 @@ Reconcile source contracts with their final implementation before wiring tools.
 
 Prerequisite for implementation outside a local synthetic prototype:
 
-- Export or inspect the current Builder configuration, without capturing secrets.
-  Record models, voice, tools, greeting, and dispatch settings. Reuse models
-  initially so architecture and model changes are not evaluated together.
-- Verify a pinned Python SDK, CLI, and official JavaScript server SDK combination:
-  Deno token generation, explicit dispatch, local agent registration, and browser
-  microphone/audio under the intended page policies.
-- Confirm actual source response/error shapes, including prepared-reference reads.
+- Export or inspect the current Builder configuration, without capturing
+  secrets. Record models, voice, tools, greeting, and dispatch settings. Reuse
+  models initially so architecture and model changes are not evaluated together.
+- Verify a pinned Python SDK, CLI, and official JavaScript server SDK
+  combination: Deno token generation, explicit dispatch, local agent
+  registration, and browser microphone/audio under the intended page policies.
+- Confirm actual source response/error shapes, including prepared-reference
+  reads.
 - Decide and test disconnect cleanup behavior so failed starts and abandoned
   rooms cannot leave an agent running indefinitely.
 - Record baseline cold/warm connection time, first spoken response time, and
@@ -246,8 +257,8 @@ Depends on Phase 1.
 
 - Establish `voice-agent/` from the Builder Python export or official starter.
   Treat export as a starting point, not the architecture to preserve.
-- Implement the typed backend client, state bootstrap, source strategy, and named
-  tools. Keep unsupported Ravelry operations unavailable.
+- Implement the typed backend client, state bootstrap, source strategy, and
+  named tools. Keep unsupported Ravelry operations unavailable.
 - Add focused adapter tests and SDK conversation tests against synthetic data.
 - Exercise the local agent through the CLI debugger and developer Console.
 
@@ -258,7 +269,8 @@ manual Builder tool configuration.
 
 Depends on Phase 1; can proceed independently of Phase 2 until integration.
 
-- Add the session operation, server-side secrets/configuration, and API contract.
+- Add the session operation, server-side secrets/configuration, and API
+  contract.
 - Add browser connection controls, microphone/audio lifecycle, policy changes,
   source-status messages, and authoritative project display refresh.
 - Fold explicit project selection into Start talking. Keep import/delete flows
@@ -266,23 +278,23 @@ Depends on Phase 1; can proceed independently of Phase 2 until integration.
 - Fail explicitly when voice hosting is not configured; do not display a working
   Start control or silently redirect to Builder.
 
-Exit: the owner can start and stop a synthetic voice session from the application
-page without visiting LiveKit's UI.
+Exit: the owner can start and stop a synthetic voice session from the
+application page without visiting LiveKit's UI.
 
 ### Phase 4: Validate the complete desktop experience
 
 Depends on Phases 2 and 3.
 
 Use the existing Deno tasks for affected backend/frontend code:
-`deno task check`, `deno task build:web`, targeted `deno test` selectors, and the
-existing lint/format checks. Run Python adapter tests and SDK behavior tests
+`deno task check`, `deno task build:web`, targeted `deno test` selectors, and
+the existing lint/format checks. Run Python adapter tests and SDK behavior tests
 through the new package's documented runner. Add tooling only if required.
 
 Required focused checks:
 
-- Missing/wrong-owner tokens and the agent service token cannot mint a room token.
-  Decoded participant JWTs have the intended room, grants, expiry, and one
-  configured agent dispatch; forbidden request fields are rejected.
+- Missing/wrong-owner tokens and the agent service token cannot mint a room
+  token. Decoded participant JWTs have the intended room, grants, expiry, and
+  one configured agent dispatch; forbidden request fields are rejected.
 - Normal desktop use needs no Builder/Console action: after sign-in and source
   preparation, one Start action connects and one Stop action releases media.
 - Permission denial, audio playback blocking, agent absence, token endpoint
@@ -329,10 +341,26 @@ rewriting the Deno service into Python.
 
 ## Evidence and remaining checks
 
+Local implementation now includes the Python SDK adapter, dependency locks,
+owner-only session endpoint, integrated browser controls, and focused offline
+tests. Deno SDK token signing/dispatch compatibility has been verified without a
+LiveKit connection. See the [SDK guide](../../voice-agent/README.md) for
+commands and known limits. The existing document-processing changes were not
+replaced.
+
+Local checks passed: 48 Deno endpoint/lifecycle/service tests, 10 Python
+adapter/tool-schema tests, Deno type-checking, targeted lint, and the browser
+build. A loopback-only synthetic server responded successfully and the
+signed-out page rendered in the browser. The browser tab became unavailable
+before further inspection; authenticated interaction and real media behavior
+remain unverified. The temporary server was stopped. System Python was not
+modified; pip was updated only in the isolated development tooling environment.
+
 Repository observations establish design inputs, not deployed-system validation.
 The live Builder configuration, SDK interoperability, actual retention, measured
 latency/cost, and browser audio behavior still require the Phase 1 and Phase 4
-checks. No credentials were accessed and no resources were deployed for this plan.
+checks. No credentials were accessed and no resources were deployed for this
+plan.
 
 Official documentation consulted on 2026-12-03:
 

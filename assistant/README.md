@@ -1,8 +1,9 @@
 # Personal pattern and recipe assistant
 
-Deno HTTP backend for the existing LiveKit Agent Builder Live preview. Private
-Azure Blob Storage holds Markdown project records and source snapshots. The
-Entra-authenticated source page is at `/manage/`; it is not a voice client.
+Deno HTTP backend and signed-in project/voice page at `/manage/`. Private Azure
+Blob Storage holds Markdown project records and source snapshots. The new
+[Python SDK agent](../voice-agent/README.md) replaces manual Builder tool setup;
+its local implementation is tested, but production cutover is not yet verified.
 
 **Implemented:** project creation/selection/listing, explicit progress and
 corrections, separate modifications and pending follow-ups, text-only PDFs,
@@ -16,9 +17,10 @@ Copy `.env.example` to `.env` inside `assistant/` for local configuration. In
 Azure, set the same names as Container App environment variables, using secret
 references for bearer tokens. Do not send secrets in chat or commit `.env`.
 
-For the [Bicep deployment](#azure-deployment-with-bicep), supply only the Entra
-IDs, image tag, and service token. Bicep wires up storage, managed identity, and
-the remaining Azure configuration; no production `.env` file is needed.
+For the document service's [Bicep deployment](#azure-deployment-with-bicep),
+supply the Entra IDs, image tag, and service token. Bicep wires up storage,
+managed identity, and the remaining Azure configuration; no production `.env`
+file is needed. The additional integrated-voice settings are described below.
 
 | Variable                       | What you supply / where to find it                                                                                                                                                                                     |
 | ------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -34,9 +36,24 @@ the remaining Azure configuration; no production `.env` file is needed.
 | `ENABLE_AUTH_PROBE`            | Temporarily `true` for the synthetic Builder connection proof, then `false`.                                                                                                                                           |
 | `ASSISTANT_API_TOKEN_PREVIOUS` | Optional old token only during a short rotation overlap; remove after LiveKit is updated.                                                                                                                              |
 
-No LiveKit URL/API key is needed by this service: Builder calls it, not the
-reverse. There is deliberately nowhere to add Ravelry credentials until read
-access is verified. Use your own synthetic PDF or a public recipe URL first.
+For integrated voice, supply all of `LIVEKIT_URL` (a `wss://` origin),
+`LIVEKIT_API_KEY`, `LIVEKIT_API_SECRET`, and `LIVEKIT_AGENT_NAME` to the backend.
+`LIVEKIT_AGENT_DEPLOYMENT` defaults to `production`; use `local` with a local
+worker registered under that deployment. These credentials stay server-side.
+Without them, the page explicitly disables voice while source management works.
+The current Bicep templates do not yet wire these additional LiveKit settings;
+production secret/configuration provisioning remains a separate cutover step.
+
+The owner-only `POST /v1/voice/session` endpoint selects the displayed project and
+issues a five-minute, microphone-only room token with explicit agent dispatch.
+The browser never receives the backend service token or LiveKit API credentials.
+The page's connection policy permits the configured origin and, for LiveKit
+Cloud origins, that provider's HTTPS/WebSocket subdomains for regional failover.
+This intentionally trusts more destinations than an exact project-host policy;
+it does not grant room access. Custom hosts retain exact-origin policies.
+
+There is deliberately nowhere to add Ravelry credentials until read access is
+verified. Use your own synthetic PDF or a public recipe URL first.
 
 ## Authentication and the existing vault
 
@@ -45,10 +62,11 @@ registry publication uses Entra authentication, the running app uses managed
 identity for image pulls and Blob Storage, and the management page uses Entra
 user access tokens. Registry passwords and storage account keys remain disabled.
 
-The exception is **Builder -> backend**: `ASSISTANT_API_TOKEN` is a random,
-long-lived service bearer secret, not a personal access token. Keeping Builder
-means retaining this secret; vaulting it protects storage, not authentication.
-It authenticates the agent, not the person speaking.
+The exception is **voice agent -> backend**: `ASSISTANT_API_TOKEN` is a random,
+long-lived service bearer secret, not a personal access token. The SDK agent
+retains this service credential; vaulting it protects storage, not authentication.
+It authenticates the agent, not the person speaking. The integrated browser
+connection separately requires the existing Entra owner sign-in.
 
 Use the repository's existing Swamp vault named **`default`**, defined under
 `vaults/local_encryption/`, as its local store. This is **not Azure Key Vault**.
@@ -425,7 +443,7 @@ deleted and absence verified. Blob transfer, private registry access,
 independent cleanup and production timing remain unverified; no PDF was uploaded
 or production service changed.
 
-The next offline slice adds `src/pdf-handoff.ts`, a private-IP/verified-TLS
+The offline handoff slice adds `src/pdf-handoff.ts`, a private-IP/verified-TLS
 Python wrapper, strict bounded USTAR evidence reads and an independent
 metadata-only reaper. Each attempt gets its own temporary container and two
 short-lived user-delegation SAS capabilities: input read and result create.
@@ -440,6 +458,21 @@ Deno `pdf-cleanup` image target avoids browser bundling and rejects unsafe
 startup settings. The cleanup job defaults to manual, not a running schedule.
 Azure handoff, least-privilege enforcement, external cleanup alerts and the
 unchanged 105-second end-to-end budget remain release gates.
+
+`src/aci-pdf.ts` now connects an injected ACI lifecycle to the shared PDF import
+service through `src/pdf-converter.ts`. It records ownership before remote I/O,
+requires verified ACI-specific policy/runtime observations, and withholds results
+until Blob retirement and settled container-group deletion are confirmed.
+Uncertain cleanup retains admission for explicit recovery. The 105-second parent
+budget reserves 40 seconds for remote cleanup and 10 for publication/review,
+leaving at most 55 seconds for acquisition, conversion and result validation.
+Offline tests cover authenticated multipart upload, publication/replay,
+cancellation and uncertain provider operations. `src/aci-pdf-azure.ts` adds an
+authenticated, bounded ARM transport with scoped operation polling and owned
+resource inspection/deletion. It requires an explicit isolation-evidence
+provider; there are no affirmative policy defaults or production startup
+enablement. Simulated ARM responses also exercise the complete controller
+path. These tests do not establish Azure isolation or cold-start feasibility.
 
 The Deno-side `src/sandbox.ts` controller now provides an injected lifecycle
 boundary without adding state to the Python worker. It conditionally admits one
@@ -589,6 +622,10 @@ The browser bundle is generated in ignored `dist/`. Rebuild after editing
 support. Static assets contain no secret or source data.
 
 ## LiveKit Agent Builder: exactly what to add
+
+These are legacy setup instructions retained until the SDK cutover is verified.
+For new development, follow the [SDK agent guide](../voice-agent/README.md) and
+[migration plan](../specs/livekit-sdk-migration/plan.md).
 
 Use the existing agent's **open-ended conversation** mode and logged-in **Live
 preview**, not a public embed, share link, telephony endpoint, or

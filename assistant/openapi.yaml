@@ -14,6 +14,47 @@ security:
   - AgentToken: []
   - EntraToken: []
 paths:
+  /v1/voice/session:
+    post:
+      operationId: create_voice_session
+      security: [{ EntraToken: [] }]
+      description: >-
+        Owner-only session setup. Selects the requested open project and returns
+        a five-minute, single-room participant token with microphone publishing
+        and server-controlled explicit agent dispatch. No administrative grants,
+        camera/screen publishing, or client-selected room/agent configuration.
+        No source text or long-lived credentials are returned. Token expiry does
+        not terminate a connected session. Returns 503 when voice is unconfigured.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [projectId, expectedRevision]
+              properties:
+                projectId: { type: string, format: uuid }
+                expectedRevision: { $ref: "#/components/schemas/Revision" }
+      responses:
+        "201":
+          description: Private connection details; Cache-Control no-store.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [server_url, participant_token, project]
+                properties:
+                  server_url: { type: string, format: uri }
+                  participant_token: { type: string }
+                  project:
+                    type: object
+                    required: [id, title, revision]
+                    properties:
+                      id: { type: string, format: uuid }
+                      title: { type: string }
+                      revision: { $ref: "#/components/schemas/Revision" }
+        default: { $ref: "#/components/responses/Error" }
   /healthz:
     get:
       operationId: health

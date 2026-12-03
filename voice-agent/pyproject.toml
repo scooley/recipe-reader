@@ -1,0 +1,14 @@
+[project]
+name = "recipe-reader-voice-agent"
+version = "0.1.0"
+description = "Private LiveKit voice adapter for the recipe-reader application."
+requires-python = ">=3.11"
+dependencies = [
+    "httpx==0.29.0",
+    "livekit-agents[silero]==1.9.1",
+    "pydantic==2.14.4",
+    "python-dotenv==1.2.4",
+]
+
+[tool.uv]
+package = false

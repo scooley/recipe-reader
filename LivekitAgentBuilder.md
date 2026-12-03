@@ -1,5 +1,9 @@
 # Connect LiveKit Agent Builder to the recipe service
 
+This is the legacy Builder setup. New development uses the
+[Python SDK agent](voice-agent/README.md) and integrated project page.
+The Builder deployment has not been retired by this local development change.
+
 Connect Builder using HTTP tools, not MCP or the end-of-call summary endpoint.
 Start with two read-only tools to verify that the agent can read your recipe.
 

@@ -73,6 +73,25 @@ p {
 #status[data-error="true"] {
   color: var(--cp-danger);
 }
+#voice-status[data-error="true"] {
+  color: var(--cp-danger);
+}
+.voice-panel {
+  margin: 20px 0;
+  background: var(--cp-surface-soft);
+}
+.voice-panel h2 {
+  margin-top: 0;
+}
+fieldset {
+  min-width: 0;
+  margin: 24px 0 0;
+  padding: 0;
+  border: 0;
+}
+legend {
+  font-weight: 600;
+}
 progress {
   display: block;
   width: 100%;

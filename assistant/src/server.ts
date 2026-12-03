@@ -17,6 +17,8 @@ import {
   type PageTransport,
 } from "./sources.ts";
 import type { ObjectStore } from "./storage.ts";
+import type { PdfConverter } from "./pdf-converter.ts";
+import { createVoiceSession } from "./voice.ts";
 
 const JSON_LIMIT = 16 * 1024;
 const UPLOAD_LIMIT = MAX_PDF_BYTES + 256 * 1024;
@@ -170,20 +172,43 @@ export function createApp(
   options: {
     auth?: Auth;
     pageTransport?: PageTransport;
-    pdfPreparation?: {
-      transport: SandboxTransport;
-      image: SandboxImage;
-      review?: { transport: PatternReviewTransport; prices: ModelPrices };
-    };
+    pdfPreparation?:
+      & ({
+        transport: SandboxTransport;
+        image: SandboxImage;
+        converter?: never;
+      } | {
+        converter: PdfConverter;
+        transport?: never;
+        image?: never;
+      })
+      & {
+        review?: { transport: PatternReviewTransport; prices: ModelPrices };
+      };
   } = {},
 ): (request: Request) => Promise<Response> {
   const auth = options.auth ?? new Auth(config);
   const projects = new Projects(store);
+  const voiceOrigins = config.voice
+    ? [config.voice.url, config.voice.url.replace(/^wss:/, "https:")]
+    : [];
+  if (config.voice) {
+    const hostname = new URL(config.voice.url).hostname;
+    for (const domain of ["livekit.cloud", "livekit.run"]) {
+      if (hostname.endsWith(`.${domain}`)) {
+        voiceOrigins.push(`wss://*.${domain}`, `https://*.${domain}`);
+      }
+    }
+  }
   const pdf = options.pdfPreparation;
   const imports = new PdfImports(
     store,
     projects,
-    pdf ? new SandboxConverter(store, pdf.transport, pdf.image) : null,
+    pdf
+      ? pdf.converter !== undefined
+        ? pdf.converter
+        : new SandboxConverter(store, pdf.transport, pdf.image)
+      : null,
     {
       transport: pdf?.review?.transport ?? null,
       budget: pdf?.review ? new ModelBudget(store, pdf.review.prices) : null,
@@ -243,6 +268,7 @@ export function createApp(
           ? `${config.audience}/${config.scope}`
           : `api://${config.audience}/${config.scope}`,
         redirectPath: "/manage/redirect",
+        voiceEnabled: Boolean(config.voice),
       });
     }
     if (
@@ -265,10 +291,14 @@ export function createApp(
             "content-security-policy":
               `default-src 'none'; script-src 'self' 'nonce-${nonce}'; ` +
               `style-src 'self' 'nonce-${nonce}'; connect-src 'self' ` +
-              `https://login.microsoftonline.com; frame-src ` +
+              `https://login.microsoftonline.com ${
+                voiceOrigins.join(" ")
+              }; frame-src ` +
               `https://login.microsoftonline.com; img-src 'self' data:; ` +
               `form-action 'none'; base-uri 'none'; frame-ancestors 'none'`,
-            "permissions-policy": "camera=(), microphone=()",
+            "permissions-policy": path === "/manage/redirect"
+              ? "camera=(), microphone=()"
+              : "camera=(), microphone=(self)",
           },
         },
       );
@@ -307,6 +337,17 @@ export function createApp(
     if (method === "GET" && path === "/v1/state") {
       await authorize(request, "shared");
       return json(await projects.state());
+    }
+    if (method === "POST" && path === "/v1/voice/session") {
+      await authorize(request, "page");
+      return json(
+        await createVoiceSession(
+          config.voice,
+          projects,
+          await bodyJson(request),
+        ),
+        201,
+      );
     }
     if (path === "/v1/projects") {
       if (method === "GET") {
