@@ -342,9 +342,65 @@ The first offline foundation slice of
 [`layout_aware_patterns.md`](../specs/layout-aware-patterns/layout_aware_patterns.md)
 is implemented: runtime-validated immutable reference/line/size/coverage
 contracts, attributed additive records, explicit supersession/deactivation and
-scoped size resolution. These contracts are not yet exposed as
-working-instruction APIs or preview controls. Document review coverage is not a
-correctness guarantee.
+scoped size resolution. A read-side checkpoint now exposes
+`GET /v1/projects/{id}/working-instructions` for prepared references: fetch the
+section index, then repeat `sectionId` for 1-4 sections with `expectedRevision`.
+The view preserves original text and exact passage targets, identifies unresolved
+issues and transitively blocked dependencies, and returns explicit coverage.
+Original text remains reference material, not automatically usable guidance.
+The shared projection now reads persisted corrections/adaptations and reopens
+issues when corrections are deactivated. Default-size persistence is still
+pending, so `defaultSizeId` remains null. Existing modification notes are not
+silently promoted to attributed corrections.
+
+`save_modification` accepts an optional `instructionChange` for prepared
+references. An `add` supplies category, exact original targets (or existing
+addition IDs resolving to original scope), text, optional source size,
+`supersedes`, `resolvesIssueIds` and owner `clarification`, alongside the existing
+modification-summary fields. IDs, timestamp and page/voice attribution come from
+the server. Overlapping changes require explicit supersession or narrower
+targets; this checkpoint does not infer noncontradictory coexistence from prose.
+A `deactivate` request supplies only `expectedRevision` and
+`instructionChange: { kind: "deactivate", additionIds, clarification }`; omit the
+separate note/follow-up fields. It saves bounded server summaries per changed ID,
+not new source bodies, and never changes reported progress or unrelated notes.
+Both instruction operations accept the owner page caller; voice still requires
+active selection. Notes-only calls retain their voice-only behavior.
+
+Immutable addition bodies use the same registered placeholder/exact-ETag write
+fence as imports, with root activation, summaries and confirmed retry outcome
+published together. Root headers contain only IDs, category/scope/activity and
+timestamps, not instruction text. Original evidence is unchanged. Keep the
+original revision and identical payload for retries: project, revision, operation
+kind and canonical payload/channel fingerprint identify the attempt. Confirmed
+replay returns `instructionOutcome` without applying it again; a changed payload
+is a new request subject to revision checks. Pending/uncertain retries never
+start another writer. After expiry, the identical request can fence and clean an
+unpublished attempt, but cannot republish it. Completion/deletion closes writes,
+removes addition bodies and headers, and retains only notes and content-free
+recovery metadata; incomplete cleanup remains explicit.
+
+Limits include 1,000 addition records, 100 active size overrides, 64 MiB of
+registered addition data and a 26 MiB root budget with 4 KiB reserved per active
+addition for deactivation. All root-growing writes respect that reserve.
+Instruction-change JSON allows up to 512 KiB, with smaller field limits; ordinary
+JSON remains 16 KiB. No model or preparation admission is used for these writes.
+
+Voice reads require active selection, rechecked before returning; owner preview
+may inspect another project without switching voice. Prepared reference reads
+verify registered ownership, byte count, hashes, source identity and revision,
+and fail explicitly on missing/corrupt evidence. Legacy attachments without a
+prepared reference return `409 working_instructions_unavailable`; the original
+read API remains unchanged. Notes use groups of 20 and a revision-pinned
+`notesCursor`. Applicable active bodies are independently paged in groups of 20
+using `additionsCursor`/`additionsNextCursor`, retaining the same revision and
+section selection. Fetch all relevant pages before giving guidance.
+`additionHeaders` exposes bounded active/inactive metadata. Responses exceeding
+1 MiB of UTF-8 JSON are rejected, not truncated; missing/corrupt addition data is
+an error, never permission to omit a saved change. Browser preview controls and
+the Builder cutover remain pending until default/size context and the remaining
+shared contracts are implemented. Document review
+coverage is not a correctness guarantee.
 
 An [offline converter slice](converter/README.md) now delegates generic Markdown
 extraction to pinned PyMuPDF4LLM in heuristic mode, with PyMuPDF raw line/link
@@ -352,9 +408,135 @@ evidence and full-page PNGs preserving diagrams and overlays. A separate
 TypeScript boundary validates source-bound manifests and serially checks page
 artifacts. Synthetic fixtures cover columns, short generic text, all-size
 values, rotation, and visual evidence; they are not hard-coded conversion rules.
-This does not yet implement the managed sandbox transport or evidence
-publication. Python dependencies use the Microsoft package proxy and a
-SHA-256-only lock.
+No live Azure transport is enabled. The owner selected ACI with NAT-free Blob
+handoff as the next target, with no converter internet access, short-lived
+tokens, verified TLS and independent cleanup. The
+[handoff decision and release gates](../specs/layout-aware-patterns/converter_isolation_research.md#d-one-shot-aci-worker-with-nat-free-blob-handoff)
+separate that choice from unverified Azure support/startup. The previous Sandbox
+SDK blocker is not an ACI limitation. An injected service path now publishes
+validated PDF evidence; the production entry point does not enable it. Python
+dependencies use the Microsoft package proxy and a SHA-256-only lock.
+
+A separate
+[synthetic Azure network spike](../specs/layout-aware-patterns/converter_isolation_research.md#authorized-network-spike-2026-11-28-utc)
+started a parser-free ACI container without NAT and recorded no successful
+tested public/DNS/metadata connections. Its disposable resource group was
+deleted and absence verified. Blob transfer, private registry access,
+independent cleanup and production timing remain unverified; no PDF was uploaded
+or production service changed.
+
+The next offline slice adds `src/pdf-handoff.ts`, a private-IP/verified-TLS
+Python wrapper, strict bounded USTAR evidence reads and an independent
+metadata-only reaper. Each attempt gets its own temporary container and two
+short-lived user-delegation SAS capabilities: input read and result create.
+Container retirement requires a durable observation, at least 30 seconds of
+settling and container/blob absence checks; it does not release admission or
+prove ACI cleanup. The
+[converter handoff checkpoint](converter/README.md#blob-handoff-and-independent-cleanup)
+describes the protocol and the undeployed scratch/cleanup Bicep templates. The
+local Blob worker image converts a generated fixture as non-root with networking
+disabled; Blob HTTP was mocked and the exact output bundle was validated. The
+Deno `pdf-cleanup` image target avoids browser bundling and rejects unsafe
+startup settings. The cleanup job defaults to manual, not a running schedule.
+Azure handoff, least-privilege enforcement, external cleanup alerts and the
+unchanged 105-second end-to-end budget remain release gates.
+
+The Deno-side `src/sandbox.ts` controller now provides an injected lifecycle
+boundary without adding state to the Python worker. It conditionally admits one
+attempt, persists content-free ownership/recovery receipts, verifies isolation
+before input transfer, and confirms sandbox/snapshot disappearance before
+releasing admission. Unknown creation/deletion outcomes remain blocked for
+explicit recovery; neither retries nor recovery repeat conversion. This path is
+exercised with fake transports only. The new import API uses it through
+dependency injection, not through an enabled production Azure client. See the
+[lifecycle contract and SDK blockers](converter/README.md#sandbox-lifecycle-boundary).
+
+`src/preparation.ts` now builds an offline, explicitly unreviewed PDF preview
+from validated converter output. It preserves raw Markdown, lines, link flags,
+and full-page extraction/image references independently of proposed section
+order. The default groups raw lines by page without claiming logical reading
+order. Optional section maps must account for every original line exactly once;
+they can reorder references but cannot rewrite text or claim reviewed coverage.
+Visual-only pages remain referenced and unreviewed. Size labels are not
+inferred; all-size values and units remain verbatim in the source lines.
+Automatic logical section discovery, size interpretation, HTML preparation, and
+the browser's reference-plus-additions preview are not implemented yet.
+
+`reviewPdf` adds an offline, injected review-only path. It sends full-page
+images and converter evidence, never asks for rewritten instructions, and
+accepts only exact source citations, specific reader impact, and model-reported
+coverage. Findings become unresolved reference issues without changing source
+text. Review uses at most three calls, ten images per call, 128,000 conservative
+input tokens and 8,000 completion tokens including reasoning, with a 30-second
+call deadline and ten seconds left for persistence/cleanup. It reviews
+additional unseen pages only, never retries an uncertain call, and leaves
+incomplete text/visual coverage explicit. Refusals, filtering, truncation,
+invalid evidence, missing usage, and transport uncertainty cannot become
+successful review. `reviewed` means complete model-reported coverage, not
+independently verified correctness or resolution of the reported issues.
+
+`src/model-budget.ts` reserves the shared $25 UTC-month allowance through
+conditional Blob writes at `state/model-budget/YYYY-MM.json`, using injected
+prices and complete token envelopes. It settles once, retains full reservations
+for unknown usage, and uses recoverable release-before-reserve month handoffs
+without holding both months. Accounting discrepancies freeze new model calls
+across months. Ledgers contain only call IDs, prices, counts and accounting
+state, never pattern content. The allowance controls admission, not Azure's
+invoice. Verified deployment prices, image/token accounting, and the actual
+managed-identity Azure adapter are still release gates; only simulated model
+responses have been used.
+
+**Service integration checkpoint:** `POST /v1/projects/from-pdf` accepts an
+owner-page multipart `file` and retained `importId` UUID. `createApp` can
+receive `pdfPreparation` with a sandbox transport/immutable image and optional
+review transport/prices. Without that injected dependency, this new route
+returns `503 pdf_preparation_unavailable`; it never falls back to the legacy
+parser. No environment flag, live client, cloud resource, or private-source
+upload was enabled. The existing text-only attachment and HTML routes remain
+unchanged.
+
+`PdfImports` registers a hidden project/source fence before transfer and holds
+`state/preparation/import-admission.json` across conversion, review and
+publication. The sandbox's separate admission guards remote-resource cleanup.
+Both stages share one 105-second parent deadline, with a ten-second cleanup
+reserve. Only complete, hash-verified artifacts are staged under the project's
+registered source prefix; original extraction bytes retain their manifest
+hashes. The root becomes visible after sandbox cleanup and artifact
+verification, without changing active selection. Public source metadata includes
+review coverage and finding counts; publication is not proof of correct
+instructions. Model call identities are persisted in the owning receipt before
+dispatch.
+
+Owner-only `GET /v1/import-attempts`, `GET /v1/import-attempts/{id}` and
+`POST /v1/import-attempts/{id}/cleanup` expose content-free recovery. Listing is
+bounded to 20 UUID-ordered receipts per page. Reusing an import UUID never
+repeats conversion or model work; changed input/name conflicts. Cleanup
+reconciles lost publication replies, preserves referenced evidence, and retains
+admission on uncertainty. Failed staged writes are fenced and sealed; an
+unacknowledged root creation leaves a content-free hidden tombstone to reject
+late creation. Receipt pruning/tombstone expiry are not implemented.
+Authenticated selected-project `source-pages/{page}` serves verified PNGs to the
+owner, never the agent token. Completion/deletion waits for confirmed import
+cleanup, then removes registered PDF evidence and review findings; concurrent
+deletion cannot discard an unconfirmed publication's recovery proof. `/readyz`
+reports process/config/client initialization only and performs no remote or
+model work.
+
+**Converter quality feedback:** every review finding requires triage, even when
+the model attributes it to the source. Its attribution is not proof. Retain the
+private evidence and reader impact, reproduce with a synthetic case, search
+existing GitHub issues, then file or update a fix/investigation issue when a
+converter gap is actionable. Record source-only or non-actionable dispositions
+rather than filing cosmetic bugs. Link the issue to a regression and verify the
+fix before closure; do not mark a model suspicion confirmed automatically.
+Findings are source-derived content and stay under registered project cleanup
+keys. Do not copy them to global telemetry or publish model text, private
+patterns, screenshots, or identifying hashes to GitHub automatically; no GitHub
+credentials or publisher were added to the service. The independently reproduced
+heuristic-column gap is tracked in
+[#5](https://github.com/scooley/recipe-reader/issues/5), with an
+expected-failure ordering regression plus a passing marker-preservation check.
+Simulated review findings are not reported as real bugs.
 
 Existing source attachment now registers destination hashes and keys before I/O,
 uses empty placeholders followed by exact-ETag content writes, and verifies
@@ -371,12 +553,14 @@ cannot safely read schema-2 records either.
 
 **Complex PDFs remain unsupported.** The current text-only parser stays in place
 until the sandbox converter and all production PDF call sites can switch
-together. Shared admission, full attempt recovery/retention, persisted
-document/addition publication, the sandbox/model clients, and preview remain
-later work. No new cloud resources, model calls, private samples, or deployments
-are part of this slice. All licensing, isolation, performance, accuracy and cost
-release gates remain outstanding. The converter image and Linux resource limits
-are unverified because the local Docker daemon was unavailable.
+together. The injected PDF service path is a partial Phase 3 checkpoint, not a
+production cutover. Wiring every legacy/copy/HTML preparation path into the same
+admission protocol, receipt pruning, default-size/copy APIs, the live
+sandbox/model clients, and browser preview remain later work. No new cloud
+resources, model calls, private samples, or deployments are part of this slice.
+All licensing, isolation, performance, accuracy and cost release gates remain
+outstanding. The converter image and Linux resource limits are unverified
+because the local Docker daemon was unavailable.
 
 ### Commands
 

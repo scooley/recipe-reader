@@ -2,3 +2,4 @@
 !Dockerfile
 !requirements.lock
 !worker.py
+!blob_worker.py

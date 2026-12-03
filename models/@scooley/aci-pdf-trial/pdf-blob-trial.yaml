@@ -1,0 +1,13 @@
+type: '@scooley/aci-pdf-trial'
+typeVersion: 2026.11.28.1
+id: 5a8ce4de-67e8-4474-8ecc-f04bb829bb16
+name: pdf-blob-trial
+version: 1
+tags: {}
+globalArguments: {}
+methods:
+  verifyDeleted:
+    arguments:
+      subscriptionId: '${{ data.latest("pdf-trial-preflight", "preflight").attributes.subscriptionId }}'
+      resourceGroup: rr-pdftrial-20261130-blob-f5f85563
+      location: eastus

@@ -45,6 +45,143 @@ paths:
                   authenticated: { const: true }
                   syntheticOnly: { const: true }
         default: { $ref: "#/components/responses/Error" }
+  /readyz:
+    get:
+      operationId: readiness
+      security: []
+      responses:
+        "200":
+          description: Configuration and required clients initialized; no remote or paid probe work. Optional PDF/model capabilities may remain unavailable.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [status]
+                properties:
+                  status: { const: ready }
+  /v1/projects/from-pdf:
+    post:
+      operationId: import_pattern_pdf
+      security: [{ EntraToken: [] }]
+      description: >-
+        Request-bound sandbox conversion and optional review. Requires an injected,
+        verified sandbox transport; the production entry point does not configure
+        one and returns 503. No legacy-parser fallback. Retain the import UUID and
+        identical file/name after any lost response. Replays never repeat conversion
+        or model work. Hidden preparation roots are published only after complete
+        evidence staging and confirmed sandbox cleanup; selection is unchanged.
+        A published attempt with pending cleanup requires explicit cleanup recovery.
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              required: [importId, file]
+              properties:
+                importId: {
+                  type: string,
+                  format: uuid,
+                  pattern: "^[0-9a-f-]{36}$",
+                }
+                file: {
+                  type: string,
+                  format: binary,
+                  description: "PDF bytes, at most 25 MiB.",
+                }
+      responses:
+        "201": { $ref: "#/components/responses/PdfImport" }
+        "200": { $ref: "#/components/responses/PdfImport" }
+        default: { $ref: "#/components/responses/Error" }
+  /v1/import-attempts:
+    get:
+      operationId: list_import_attempts
+      security: [{ EntraToken: [] }]
+      description: Content-free recovery receipts, up to 20 in lexical UUID order. Does not retry work.
+      parameters:
+        - in: query
+          name: after
+          schema: { type: string, format: uuid }
+      responses:
+        "200":
+          description: Bounded receipts and an exclusive continuation cursor; null when complete.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [attempts, nextCursor]
+                properties:
+                  attempts:
+                    type: array
+                    maxItems: 20
+                    items: { $ref: "#/components/schemas/ImportAttempt" }
+                  nextCursor: { type: [string, "null"], format: uuid }
+        default: { $ref: "#/components/responses/Error" }
+  /v1/import-attempts/{attemptId}:
+    parameters:
+      - {
+          in: path,
+          name: attemptId,
+          required: true,
+          schema: { type: string, format: uuid },
+        }
+    get:
+      operationId: get_import_attempt
+      security: [{ EntraToken: [] }]
+      description: Confirm publication from the project root even after a lost response. No source text, fingerprints, model output, or storage/resource paths.
+      responses:
+        "200":
+          description: Current recovery status; an unpublished project ID is withheld.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ImportAttempt" }
+        default: { $ref: "#/components/responses/Error" }
+  /v1/import-attempts/{attemptId}/cleanup:
+    parameters:
+      - {
+          in: path,
+          name: attemptId,
+          required: true,
+          schema: { type: string, format: uuid },
+        }
+    post:
+      operationId: cleanup_import_attempt
+      security: [{ EntraToken: [] }]
+      description: >-
+        Cleanup-only reconciliation; never uploads, converts, reviews, or deletes
+        published evidence. Cannot interrupt an unexpired preparation. Unknown
+        resource or storage outcomes keep admission blocked and recovery pointers.
+      responses:
+        "200":
+          description: Confirmed cleanup status; published source remains owned by its project.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [attempt]
+                properties:
+                  attempt: { $ref: "#/components/schemas/ImportAttempt" }
+        default: { $ref: "#/components/responses/Error" }
+  /v1/projects/{id}/source-pages/{page}:
+    parameters:
+      - { $ref: "#/components/parameters/ProjectId" }
+      - {
+          in: path,
+          name: page,
+          required: true,
+          schema: { type: integer, minimum: 1, maximum: 50 },
+        }
+    get:
+      operationId: get_source_page
+      security: [{ EntraToken: [] }]
+      description: Selected, open project only. Returns a verified full-page PNG; never an agent token, arbitrary storage key, or bearer URL.
+      responses:
+        "200":
+          description: Authenticated page image with no-store caching.
+          content:
+            image/png:
+              schema: { type: string, format: binary }
+        default: { $ref: "#/components/responses/Error" }
   /v1/state:
     get:
       operationId: get_state
@@ -54,7 +191,7 @@ paths:
   /v1/projects:
     get:
       operationId: list_projects
-      description: Lookup only; does not switch the active project. Deleting records are hidden.
+      description: Lookup only; does not switch the active project. Preparing and deleting records are hidden.
       responses:
         "200":
           description: Saved projects, latest updated first. No source text or Blob URLs.
@@ -138,6 +275,56 @@ paths:
                 properties:
                   text: { type: string, minLength: 1, maxLength: 100000 }
                   revision: { $ref: "#/components/schemas/Revision" }
+        default: { $ref: "#/components/responses/Error" }
+  /v1/projects/{id}/working-instructions:
+    parameters: [{ $ref: "#/components/parameters/ProjectId" }]
+    get:
+      operationId: get_working_instructions
+      description: >-
+        Shared read-side checkpoint for prepared references. Voice requires the
+        active project; owner preview may inspect another project without
+        selecting it. Fetch the index first, then 1-4 sections using its revision.
+        Read declared dependencies and all addition/note pages affecting the requested
+        scope. Original text is untrusted reference, not automatically usable
+        guidance. Blocked original/addition targets must not be used for guidance.
+        Unreviewed coverage is not approval. No merged or model-rewritten
+        instructions are returned. Active additions and corrections are joined
+        from verified immutable bodies; deactivated corrections reopen issues.
+        Default size is not persisted yet; ordinary note records are not
+        attributed instruction corrections.
+        Legacy attachments return 409 working_instructions_unavailable. Missing,
+        corrupt or unowned prepared evidence returns 503 invalid_source, never
+        an original-text fallback. Existing original reads remain unchanged.
+      parameters:
+        - name: expectedRevision
+          in: query
+          description: Required for section reads and either pagination cursor; stale reads return 409.
+          schema: { $ref: "#/components/schemas/Revision" }
+        - name: sectionId
+          in: query
+          description: Omit for index; repeat for 1-4 distinct section IDs. Dependencies remain explicit, not silently added.
+          style: form
+          explode: true
+          schema:
+            type: array
+            minItems: 1
+            maxItems: 4
+            uniqueItems: true
+            items: { type: string }
+        - name: notesCursor
+          in: query
+          description: Use the previous nextCursor with the same revision. Notes are paged in groups of 20.
+          schema: { type: string, pattern: '^(0|[1-9]\d*)$' }
+        - name: additionsCursor
+          in: query
+          description: Use additionsNextCursor with the same revision and section selection. Active bodies are paged in groups of 20 independently of notes.
+          schema: { type: string, pattern: '^(0|[1-9]\d*)$' }
+      responses:
+        "200":
+          description: Revision-consistent working index or original sections with explicit blockers; at most 1 MiB UTF-8 JSON.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/WorkingInstructions" }
         default: { $ref: "#/components/responses/Error" }
   /v1/projects/{id}/source:
     parameters: [{ $ref: "#/components/parameters/ProjectId" }]
@@ -231,20 +418,53 @@ paths:
     parameters: [{ $ref: "#/components/parameters/ProjectId" }]
     post:
       operationId: save_modification
-      description: Active project only. User-directed change stored separately from progress; matching-part work starts pending.
-      security: [{ AgentToken: [] }]
+      description: >-
+        Notes-only calls remain voice-only and require the active project.
+        Instruction changes accept owner-page or active-project voice callers;
+        attribution channel, IDs and timestamps come from the server. An add
+        atomically publishes its immutable body, activation/supersession,
+        modification summary and retry outcome. Use explicit supersedes IDs or
+        narrower targets to clarify overlapping changes; no automatic semantic
+        merge is attempted. A deactivate accepts only expectedRevision and
+        instructionChange and writes one bounded server summary per changed ID
+        using the supplied scope/intent clarification, without new source bodies.
+        It does not erase notes or advance progress. Ordinary JSON remains
+        16 KiB; instruction-change bodies may be at most 512 KiB, subject to
+        stricter field and storage limits. Retain the original expectedRevision
+        and identical payload for retries: identity derives from project,
+        original revision, operation kind and canonical payload/channel fingerprint.
+        Confirmed replay returns the current project plus the original
+        instructionOutcome without applying changes again. Changed payloads are
+        new requests, not retries, and stale original revisions return 409.
+        Pending/uncertain operations
+        never start another writer; retry an expired identical request to fence
+        and clean an unpublished attempt, not to republish it. Explicit cleanup
+        or uncertainty errors include operationId. Legacy sources without a
+        prepared reference cannot accept instruction changes. No model calls.
       requestBody:
         required: true
         content:
           application/json:
             schema:
               type: object
-              required:
-                - expectedRevision
-                - location
-                - change
-                - consequences
-                - pendingFollowUps
+              required: [expectedRevision]
+              allOf:
+                - if:
+                    required: [instructionChange]
+                    properties:
+                      instructionChange:
+                        required: [kind]
+                        properties:
+                          kind: { const: deactivate }
+                  then:
+                    not:
+                      anyOf:
+                        - required: [location]
+                        - required: [change]
+                        - required: [consequences]
+                        - required: [pendingFollowUps]
+                  else:
+                    required: [location, change, consequences, pendingFollowUps]
               properties:
                 expectedRevision: { $ref: "#/components/schemas/Revision" }
                 location: { type: string, minLength: 1, maxLength: 200 }
@@ -252,6 +472,10 @@ paths:
                 consequences: { $ref: "#/components/schemas/ShortTextArray" }
                 pendingFollowUps:
                   $ref: "#/components/schemas/ShortTextArray"
+                instructionChange:
+                  oneOf:
+                    - { $ref: "#/components/schemas/InstructionAdd" }
+                    - { $ref: "#/components/schemas/InstructionDeactivate" }
       responses:
         "200": { $ref: "#/components/responses/Project" }
         default: { $ref: "#/components/responses/Error" }
@@ -360,6 +584,17 @@ components:
             properties:
               description: { type: string, minLength: 1 }
   responses:
+    PdfImport:
+      description: Confirmed publication, or an identical published replay. Check cleanup and preparation coverage; publication does not prove correct instructions.
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [attempt, project, replayed]
+            properties:
+              attempt: { $ref: "#/components/schemas/ImportAttempt" }
+              project: { $ref: "#/components/schemas/Project" }
+              replayed: { type: boolean }
     Project:
       description: Current confirmed project record and revision; no source text or Blob path.
       content:
@@ -388,14 +623,366 @@ components:
         403 wrong user/scope/caller; 404 unknown project/source/operation;
         409 stale revision/selection conflict/closed project/source replacement;
         413 request too large; 415 unsupported content; 422 unusable/incomplete
-        source or redirect; 500 internal error; 501 disabled Ravelry;
+        source or redirect; 429 preparation admission busy; 500 internal error; 501 disabled Ravelry;
         502 upstream/partial or uncertain storage operation; 503 invalid or
-        unavailable stored state. Never assume a write failed before commit.
+        unavailable stored state or sandbox capability; 504 preparation deadline.
+        Never assume a write failed before commit.
         Reload on an uncertain outcome. Errors include no secrets or source text.
       content:
         application/json:
           schema: { $ref: "#/components/schemas/Error" }
   schemas:
+    InstructionAdd:
+      type: object
+      additionalProperties: false
+      required: [
+        kind,
+        category,
+        targets,
+        text,
+        supersedes,
+        resolvesIssueIds,
+        clarification,
+      ]
+      properties:
+        kind: { const: add }
+        category: { enum: [correction, adaptation] }
+        targets:
+          type: array
+          minItems: 1
+          maxItems: 10
+          uniqueItems: true
+          items:
+            oneOf:
+              - { $ref: "#/components/schemas/OriginalTarget" }
+              - type: object
+                additionalProperties: false
+                required: [kind, additionId]
+                properties:
+                  kind: { const: addition }
+                  additionId: { type: string, format: uuid }
+          description: Addition references resolve to their declared original targets; exact quotes must match. Expanded targets must remain distinct and nonoverlapping.
+        text: { type: string, minLength: 1, maxLength: 4000 }
+        sizeId: { type: string }
+        supersedes:
+          type: array
+          uniqueItems: true
+          maxItems: 100
+          items: { type: string, format: uuid }
+          description: Existing active additions explicitly replaced in the same commit.
+        resolvesIssueIds:
+          type: array
+          uniqueItems: true
+          maxItems: 200
+          items: { type: string }
+          description: Corrections only; targets must fully cover every claimed issue.
+        clarification: { type: string, minLength: 1, maxLength: 1000 }
+    InstructionDeactivate:
+      type: object
+      additionalProperties: false
+      required: [kind, additionIds, clarification]
+      properties:
+        kind: { const: deactivate }
+        additionIds:
+          type: array
+          minItems: 1
+          maxItems: 100
+          uniqueItems: true
+          items: { type: string, format: uuid }
+          description: Explicit active additions only; no automatic reset, undo or redo.
+        clarification: { type: string, minLength: 1, maxLength: 200 }
+    InstructionOutcome:
+      type: object
+      required: [operationId, resultingRevision, modificationIds]
+      properties:
+        operationId: { type: string, format: uuid }
+        resultingRevision: { $ref: "#/components/schemas/Revision" }
+        modificationIds:
+          type: array
+          minItems: 1
+          maxItems: 100
+          items: { type: string, format: uuid }
+        additionId: { type: string, format: uuid }
+    AdditionHeader:
+      type: object
+      required: [
+        id,
+        category,
+        sectionIds,
+        projectWide,
+        active,
+        createdAt,
+        modificationId,
+      ]
+      properties:
+        id: { type: string, format: uuid }
+        category: { enum: [correction, adaptation] }
+        sectionIds:
+          type: array
+          maxItems: 10
+          items: { type: string }
+        projectWide: { type: boolean }
+        active: { type: boolean }
+        createdAt: { type: string, format: date-time }
+        modificationId: { type: string, format: uuid }
+    InstructionAddition:
+      type: object
+      required: [
+        id,
+        category,
+        targets,
+        text,
+        supersedes,
+        resolvesIssueIds,
+        modificationId,
+        attribution,
+        createdAt,
+      ]
+      properties:
+        id: { type: string, format: uuid }
+        category: { enum: [correction, adaptation] }
+        targets:
+          type: array
+          minItems: 1
+          maxItems: 10
+          items: { $ref: "#/components/schemas/OriginalTarget" }
+        text: { type: string, minLength: 1, maxLength: 4000 }
+        sizeId: { type: string }
+        supersedes:
+          type: array
+          maxItems: 100
+          items: { type: string, format: uuid }
+        resolvesIssueIds:
+          type: array
+          maxItems: 200
+          items: { type: string }
+        modificationId: { type: string, format: uuid }
+        attribution:
+          type: object
+          required: [actor, channel, clarification]
+          properties:
+            actor: { const: owner }
+            channel: { enum: [page, voice] }
+            clarification: { type: string, minLength: 1, maxLength: 1000 }
+        createdAt: { type: string, format: date-time }
+    OriginalTarget:
+      oneOf:
+        - type: object
+          additionalProperties: false
+          required: [kind]
+          properties:
+            kind: { const: project }
+        - type: object
+          additionalProperties: false
+          required: [kind, sectionId]
+          properties:
+            kind: { const: section }
+            sectionId: { type: string }
+        - type: object
+          additionalProperties: false
+          required: [kind, sectionId, lineId, start, end, quote]
+          properties:
+            kind: { const: passage }
+            sectionId: { type: string }
+            lineId: { type: string }
+            start: { type: integer, minimum: 0 }
+            end: { type: integer, minimum: 1 }
+            quote: { type: string, minLength: 1 }
+          description: Exact occurrence using UTF-16 offsets in the original line, not a text search.
+    ReferenceIssue:
+      type: object
+      additionalProperties: false
+      required: [id, reason, targets]
+      properties:
+        id: { type: string }
+        reason: { type: string }
+        targets:
+          type: array
+          minItems: 1
+          maxItems: 10
+          items: { $ref: "#/components/schemas/OriginalTarget" }
+    WorkingSectionIndex:
+      type: object
+      required: [id, title, dependsOn, blocked]
+      properties:
+        id: { type: string }
+        title: { type: string }
+        dependsOn:
+          type: array
+          items: { type: string }
+        blocked:
+          type: boolean
+          description: At least one passage or dependency is unresolved; inspect blockedTargets for the affected scope.
+    WorkingOriginalSection:
+      type: object
+      required: [id, title, dependsOn, lines, originalMarkdown]
+      properties:
+        id: { type: string }
+        title: { type: string }
+        dependsOn:
+          type: array
+          items: { type: string }
+        originalMarkdown:
+          type: string
+          description: Immutable reference text, including unresolved material. Never automatically usable guidance.
+        lines:
+          type: array
+          items:
+            type: object
+            required: [id, text, page, kind]
+            properties:
+              id: { type: string }
+              text: { type: string }
+              page: { type: [integer, "null"], minimum: 1, maximum: 60 }
+              kind: { enum: [instruction, furniture] }
+    WorkingBlock:
+      type: object
+      required: [target, issueIds, dependencySectionIds]
+      properties:
+        target:
+          oneOf:
+            - { $ref: "#/components/schemas/OriginalTarget" }
+            - type: object
+              additionalProperties: false
+              required: [kind, additionId]
+              properties:
+                kind: { const: addition }
+                additionId: { type: string, format: uuid }
+        issueIds:
+          type: array
+          minItems: 1
+          items: { type: string }
+        dependencySectionIds:
+          type: array
+          items: { type: string }
+          description: Transitive prerequisite sections whose unresolved issues block this target.
+    WorkingInstructions:
+      type: object
+      required: [
+        projectId,
+        revision,
+        mode,
+        sections,
+        originalSections,
+        activeAdditions,
+        additionsNextCursor,
+        additionHeaders,
+        blockedTargets,
+        unresolvedIssues,
+        resolvedIssueIds,
+        sizes,
+        defaultSizeId,
+        coverage,
+        progress,
+        notes,
+      ]
+      properties:
+        projectId: { type: string, format: uuid }
+        revision: { $ref: "#/components/schemas/Revision" }
+        mode: { enum: [index, sections] }
+        sections:
+          type: array
+          maxItems: 200
+          items: { $ref: "#/components/schemas/WorkingSectionIndex" }
+        originalSections:
+          type: array
+          maxItems: 4
+          items: { $ref: "#/components/schemas/WorkingOriginalSection" }
+          description: Empty for index; requested sections in immutable source order otherwise.
+        activeAdditions:
+          type: array
+          maxItems: 20
+          items: { $ref: "#/components/schemas/InstructionAddition" }
+          description: Applicable active bodies; fetch every page affecting the requested scope before guidance.
+        additionsNextCursor: { type: [string, "null"] }
+        additionHeaders:
+          type: array
+          maxItems: 1000
+          items: { $ref: "#/components/schemas/AdditionHeader" }
+          description: Bounded active/inactive metadata, not instruction text. Removed on completion.
+        blockedTargets:
+          type: array
+          items: { $ref: "#/components/schemas/WorkingBlock" }
+          description: Direct unresolved original targets and dependent sections/additions, never a correctness score.
+        unresolvedIssues:
+          type: array
+          maxItems: 200
+          items: { $ref: "#/components/schemas/ReferenceIssue" }
+        resolvedIssueIds:
+          type: array
+          items: { type: string }
+        sizes:
+          type: array
+          items:
+            type: object
+            required: [id, label]
+            properties:
+              id: { type: string }
+              label: { type: string }
+        defaultSizeId:
+          type: "null"
+          description: Default-size persistence is not implemented in this checkpoint.
+        coverage:
+          type: object
+          required: [reviewedLineIds, unreviewedLineIds]
+          properties:
+            reviewedLineIds:
+              type: array
+              items: { type: string }
+            unreviewedLineIds:
+              type: array
+              items: { type: string }
+          description: Model-reported coverage only, not independent correctness or completeness verification.
+        progress:
+          oneOf:
+            - { $ref: "#/components/schemas/Progress" }
+            - { type: "null" }
+        notes:
+          type: object
+          required: [items, nextCursor]
+          properties:
+            items:
+              type: array
+              maxItems: 20
+              items: { $ref: "#/components/schemas/Modification" }
+            nextCursor: { type: [string, "null"] }
+    ImportAttempt:
+      type: object
+      required: [id, projectId, status, cleanup, startedAt, deadline, errorCode]
+      properties:
+        id: { type: string, format: uuid }
+        projectId: { type: [string, "null"], format: uuid }
+        status: { enum: [preparing, published, failed] }
+        cleanup: { enum: [pending, cleaned] }
+        startedAt: { type: string, format: date-time }
+        deadline: { type: string, format: date-time }
+        errorCode: { type: [string, "null"] }
+    PreparationSummary:
+      type: object
+      required: [
+        status,
+        coverageBasis,
+        reviewedPages,
+        unreviewedPages,
+        findingCount,
+        stopReason,
+      ]
+      description: Coverage and issues are explicit; model-reported coverage is not independent correctness proof.
+      properties:
+        status: { enum: [reviewed, partial, not-reviewed] }
+        coverageBasis: { const: model-reported-not-independently-verified }
+        reviewedPages: {
+          type: array,
+          maxItems: 50,
+          items: { type: integer, minimum: 1, maximum: 50 },
+        }
+        unreviewedPages: {
+          type: array,
+          maxItems: 50,
+          items: { type: integer, minimum: 1, maximum: 50 },
+        }
+        findingCount: { type: integer, minimum: 0, maximum: 200 }
+        stopReason: { type: string }
     Revision: { type: integer, minimum: 1, maximum: 9007199254740991 }
     ShortTextArray:
       type: array
@@ -437,6 +1024,7 @@ components:
         label: { type: string }
         checkedAt: { type: string, format: date-time }
         available: { type: boolean }
+        preparation: { $ref: "#/components/schemas/PreparationSummary" }
     Project:
       type: object
       required:
@@ -451,6 +1039,7 @@ components:
         - modifications
         - source
       properties:
+        instructionOutcome: { $ref: "#/components/schemas/InstructionOutcome" }
         id: { type: string, format: uuid }
         title: { type: string }
         status: { enum: [open, completed] }
@@ -486,3 +1075,8 @@ components:
             deleted: { type: boolean }
             sourceDeleted: { type: boolean }
             requestId: { type: string, format: uuid }
+            attemptId: { type: string, format: uuid }
+            operationId: { type: string, format: uuid }
+            additionIds:
+              type: array
+              items: { type: string, format: uuid }

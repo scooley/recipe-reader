@@ -13,6 +13,7 @@ import {
   unresolvedIssues,
 } from "../src/documents.ts";
 import { HttpError } from "../src/errors.ts";
+import { workingInstructions } from "../src/working-instructions.ts";
 
 function assert(value: unknown): asserts value {
   if (!value) throw new Error("Assertion failed");
@@ -323,4 +324,131 @@ Deno.test("addition capacity never prevents deactivating existing changes", () =
   equal(updated.length, 1000);
   equal(updated[0].active, false);
   equal(updated[1].active, true);
+});
+
+Deno.test("working views preserve PDF and web reference text, block exact occurrences and transitive dependencies, and leave unrelated sections usable", () => {
+  for (const kind of ["pdf", "web"] as const) {
+    const input = reference();
+    input.kind = kind;
+    input.sections.push({
+      id: "finish",
+      title: "Finish",
+      dependsOn: ["sleeve"],
+      lines: [{ id: "finish-1", text: "Join.", page: 2, kind: "instruction" }],
+    }, {
+      id: "glossary",
+      title: "Glossary",
+      dependsOn: [],
+      lines: [{
+        id: "glossary-1",
+        text: "cm: centimetre.",
+        page: 2,
+        kind: "instruction",
+      }],
+    });
+    if (kind === "web") {
+      input.pageCount = 0;
+      for (const section of input.sections) {
+        for (const line of section.lines) line.page = null;
+      }
+    }
+    input.textSha256 = sha256(
+      input.sections.flatMap((section) =>
+        section.lines.map((line) => line.text)
+      ).join("\n"),
+    );
+    input.coverage.unreviewedLineIds.push("finish-1", "glossary-1");
+    const target: OriginalTarget = {
+      kind: "passage",
+      sectionId: "body",
+      lineId: "body-2",
+      start: 17,
+      end: 22,
+      quote: "10 cm",
+    };
+    input.issues[0].targets = [target];
+    const original = parseReference(input);
+    const saved = structuredClone(original);
+    const view = workingInstructions(original, [], [
+      "body",
+      "finish",
+      "glossary",
+    ]);
+    equal(view.originalSections.map((section) => section.id), [
+      "body",
+      "finish",
+      "glossary",
+    ]);
+    equal(
+      view.originalSections[0].originalMarkdown,
+      "Sizes: 1 2 3 4 5 6 7 8\nWork 10 cm, then 10 cm.",
+    );
+    equal(view.blockedTargets[0].target, target);
+    equal(view.sections.map((section) => section.blocked), [
+      true,
+      true,
+      true,
+      false,
+    ]);
+    equal(
+      view.blockedTargets.find((block) =>
+        block.target.kind === "section" && block.target.sectionId === "finish"
+      )?.dependencySectionIds,
+      ["body"],
+    );
+    equal(view.coverage, original.coverage);
+    equal(original, saved);
+  }
+});
+
+Deno.test("working views resolve and reopen dependent blockers only with active corrections and flag affected additions", () => {
+  const original = parseReference(reference());
+  const adaptation = parseAddition(addition(), original);
+  const correction = parseAddition(
+    addition({
+      category: "correction",
+      sizeId: undefined,
+      targets: [{ kind: "section", sectionId: "body" }],
+      resolvesIssueIds: ["reading-1"],
+    }),
+    original,
+  );
+  const current = activateAddition([], adaptation);
+  const blocked = workingInstructions(original, current);
+  equal(blocked.originalSections, []);
+  assert(
+    blocked.blockedTargets.some((block) =>
+      block.target.kind === "addition" &&
+      block.target.additionId === adaptation.id
+    ),
+  );
+  const resolved = activateAddition(current, correction);
+  equal(workingInstructions(original, resolved).blockedTargets, []);
+  equal(workingInstructions(original, resolved).resolvedIssueIds, [
+    "reading-1",
+  ]);
+  const reopened = workingInstructions(
+    original,
+    deactivateAdditions(resolved, [correction.id]),
+    ["sleeve"],
+  );
+  equal(reopened.activeAdditions.map((record) => record.id), [adaptation.id]);
+  equal(reopened.resolvedIssueIds, []);
+  assert(
+    reopened.blockedTargets.some((block) => block.target.kind === "addition"),
+  );
+});
+
+Deno.test("project-wide issues block every section without replacing reference text or treating unreviewed coverage as approval", () => {
+  const input = reference();
+  input.issues[0].targets = [{ kind: "project" }];
+  const view = workingInstructions(parseReference(input), [], ["sleeve"]);
+  equal(view.sections.map((section) => section.blocked), [true, true]);
+  equal(view.originalSections[0].lines, input.sections[1].lines);
+  equal(view.coverage.reviewedLineIds, []);
+  for (
+    const ids of [[], ["body", "body"], ["unknown"], Array(5).fill("body")]
+  ) {
+    fails(() => workingInstructions(input, [], ids), "invalid_sections");
+  }
 });

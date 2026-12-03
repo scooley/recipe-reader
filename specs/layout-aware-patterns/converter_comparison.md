@@ -1,12 +1,14 @@
 # Local PDF Converter Comparison
 
 * **Date:** 2026-11-24
-* **Status:** Sample evaluation complete; owner selected heuristic PyMuPDF
-* **Related design:** [Layout-aware working instructions](./design_draft.md)
+* **Community comparison completed:** 2026-11-27
+* **Status:** Retain heuristic PyMuPDF as the tested baseline; layout accuracy
+  and licensing remain release gates
+* **Related design:** [Approved layout-aware PDF design](./layout_aware_patterns.md)
 
 ## Scope and method
 
-Converted the user's four-page `liya_top.pdf` locally, without generative model
+On 2026-11-24, converted the user's four-page `liya_top.pdf` locally, without generative model
 assistance. Compared the Markdown and exported visuals against original-page
 renders, with particular attention to pages 2-4. The source PDF was not changed
 or added to the repository. No hosted document or LLM API was invoked by the
@@ -34,7 +36,97 @@ columns. It materially changes the result; judging PyMuPDF solely by the default
 would miss a viable lower-memory extraction path. This was bounded configuration
 testing, not an exhaustive converter tuning exercise.
 
-## Output findings
+## Swamp community comparison: 2026-11-27
+
+Both extensions were installed in a separate local session repository, not the
+application repository. Their published source matched the repository source
+inspected before execution. The original four-page sample and seven synthetic
+PDFs were each assessed twice with both extensions and the current offline
+PyMuPDF worker. The original PDF and evaluation copy retained their original
+SHA-256 after the runs. Docling and default-layout PyMuPDF were not rerun; their
+results below remain the dated 2026-11-24 comparison.
+
+Package/native-binary downloads were completed before conversion. All conversion
+processes and their children ran under a macOS `sandbox-exec` network-denial
+policy; a socket probe confirmed denial. npm was additionally configured
+offline. No PDF was uploaded, no hosted conversion or model API was used, and
+no application dependency or production configuration changed. This local
+network restriction is not verification of the production Azure sandbox.
+
+| Candidate | Tested package and parser | Execution path |
+| --- | --- | --- |
+| [`@tagur/pdf`](https://github.com/tagur87/swamp-extensions) | Extension `2026.10.22.1`, behavior `2026.09.29.1`; `unpdf@0.12.1` wrapping PDF.js. | Swamp `extract_batch`; local text/metadata extraction with merged pages, followed by line-based Markdown heuristics. |
+| [`@webframp/anydoc-ingest`](https://github.com/webframp/swamp-extensions) | Extension/behavior `2026.11.03.1`; `@firecrawl/anydoc@0.1.8`. | Swamp `ingest`, forced on both runs; invokes the local anydoc native converter through cached `npx`. No Firecrawl API key or hosted service was needed. |
+| Current PyMuPDF worker | `pymupdf==2.1`, `pymupdf4llm==2.1`, heuristic mode. | Existing `worker.convert`, including its rotation workaround, raw evidence, hashes, and full-page PNG generation. This is not unmodified `to_markdown`. |
+
+### Measured fidelity and failure behavior
+
+| Check | `@tagur/pdf` | `@webframp/anydoc-ingest` | Current PyMuPDF worker |
+| --- | --- | --- | --- |
+| Original sample: Back rows, Front/left-shoulder continuation/right-shoulder order, neck-band continuation | Passes all three checks. | Fails all three: interleaves columns and moves continuation text before its section. | Passes all three checks. |
+| Original sample: eight-value numeric slash sequences | 24/24 occurrences retained; no extras. | 24/24 retained; no extras, despite incorrect instruction order. | 24/24 retained; no extras. |
+| Original sample: measurement values and row order | All 64 values/eight rows match; both unit labels survive in flattened text. | All 64 values/eight rows match in separate unit tables; first data rows become Markdown headers. | All 64 values/eight rows match; both unit labels survive as plain text. |
+| Original sample: hyperlink destinations in Markdown | 0/3 retained. | 0/3 retained; underlined labels are not links. | 3/3 retained. |
+| Exported visual/page evidence | No images, page geometry, or positioned line/link evidence in the document resource. | No images, page geometry, or positioned line/link evidence in the document resource. | Four full-page PNGs; decoded pixels match direct original-page renders at 150 DPI on all four pages. Raw positioned evidence retained. |
+| Existing synthetic columns/continuation fixture | Correct marker order, but prose flattened into one paragraph. | Incorrect marker order; column continuations interleave. | Correct marker order. |
+| New short, aligned two-column fixture | Row-wise, not intended column-major order. | Becomes a row-wise Markdown table, not intended serial instruction order. | Row-wise, not intended column-major order. |
+| Synthetic page rotation: 0, 90, 180, 270 degrees | Text retained at 4/4 rotations. | Text retained at 4/4 rotations. | Text retained at 4/4 rotations using the existing workaround. |
+| Image-only PDF | Writes empty Markdown as a successful document, without an extraction error. | Writes an explicit OCR-required error; status records six conversions and one failure. Swamp method exit status is still success. | Explicit `unsupported_scan`; no successful manifest published. |
+| Repeatability | All tested Markdown outputs identical across two runs. | Same. | Same. |
+
+The new fixture contains independent Alpha/Beta instruction columns at x=40 and
+x=330 on a 612-point-wide page, with four aligned text lines at y=70/92/114/136.
+Content-stream insertion alternates left/right lines. Its intended reading order
+is the entire Alpha section followed by Beta. All three retain the markers, but
+none serializes that intended order; anydoc preserves the two-column adjacency
+as a table instead. This exposes an additional layout limitation in the current
+worker, not proof that either community extension is uniquely deficient. It is
+not claimed as an exact reproduction of the original default-layout defect.
+
+The sequence and measurement checks establish numeric preservation, not correct
+instruction association or complete extraction. In particular, anydoc passes
+those numeric checks while failing the original sample's reading-order checks.
+
+### Local timing and deployment fit
+
+| Candidate | Original sample, run 1 / run 2 | Measurement boundary |
+| --- | --- | --- |
+| `@tagur/pdf` | 0.549 / 0.544 s | Cached Swamp command, including startup and resource writes; no image rendering. |
+| `@webframp/anydoc-ingest` | 0.834 / 0.856 s | Cached Swamp command, including native-launch and resource writes; no image rendering. |
+| Current PyMuPDF worker | 0.630 / 0.610 s | Python imports, extraction, full-page rendering, and artifact writes; excludes Python process startup. |
+
+These are different boundaries and outputs, not a fair extraction-speed ranking.
+The current worker peaked at 116.8/115.2 MiB process RSS; community parser RSS
+was not measured, so no comparative memory conclusion is supported. Download
+time and subsequent Swamp data-query/export time are excluded. This remains a
+small cached local test, not an Azure benchmark or a resource-limit guarantee.
+
+The registry declares MIT for `@tagur/pdf` and Apache-2.0 for
+`@webframp/anydoc-ingest`; npm declares MIT for `unpdf@0.12.1` and
+`@firecrawl/anydoc@0.1.8`. This is metadata inspection, not complete transitive
+license clearance. The unpdf path is worth retaining as an alternative if
+PyMuPDF's licensing cannot be resolved, but it is not currently a drop-in
+replacement for the required artifact/evidence contract.
+
+Both Swamp wrappers persist document resources with lifetime `infinite`, including
+source paths and conversion content; anydoc also records content hashes. That is
+ingestion behavior, not the stateless isolated converter boundary required by the
+[approved design](./layout_aware_patterns.md). Neither wrapper itself supplies
+the required sandbox lifecycle, bounded artifact transport, or source/snapshot
+cleanup. Missing wrapper outputs are not proof that the underlying PDF.js or
+anydoc libraries cannot be extended; distinguish extraction work from adapter
+and lifecycle work before deciding on reuse.
+
+**Recommendation:** retain explicitly configured heuristic PyMuPDF as the best
+tested baseline for this sample and the current evidence contract. Anydoc's
+measured reading-order failures rule out replacing that baseline with its tested
+configuration. Tagur/unpdf is credible for text-only ingestion, but its flattened
+structure, missing links/visual evidence, and empty-success scan behavior would
+need additional work. Do not equate this recommendation with general complex-PDF
+correctness: the new column-order failure, existing rotation workaround, broader
+sample coverage, licensing, and production isolation remain unresolved gates.
+
+## Original comparison: output findings
 
 | Requirement | Docling | PyMuPDF default layout | PyMuPDF heuristic layout |
 | --- | --- | --- | --- |
@@ -58,7 +150,7 @@ normalizing local image paths. Docling and default PyMuPDF were also rerun in a
 fresh process with downloaded weights cached; their text remained unchanged
 after image-path normalization. Repeatability is not correctness.
 
-## Local performance
+## Original comparison: local performance
 
 The first two rows below use a fresh process with dependencies and model weights
 already available. The heuristic path needs no additional layout-model download.
@@ -135,6 +227,17 @@ heuristic-run export failed because the scratch harness did not serialize
 rectangle objects; that harness bug was fixed and both successful runs repeated.
 It was not a converter fidelity failure.
 
+The community follow-up's scripts, fixtures, raw resource exports, Markdown,
+per-run metrics, and machine-readable audit are also private local artifacts:
+[community comparison directory](/Users/scooley/.copilot/session-state/f5f85563-d993-4385-ab08-3924b4c120d9/files/community-pdf-assessment/).
+`prepare_cases.py` reuses the existing converter regression fixtures and adds the
+aligned-column and rotation cases; `run_community.py` invokes the actual Swamp
+methods and reads results with `swamp data query`; `run_baseline.py` calls the
+current worker; `audit_results.py` writes `audit.json`. Swamp reports and anydoc's
+per-document error/status were inspected rather than treating a successful
+method exit as proof that every PDF converted. These artifacts are not available
+from a fresh clone and no private source text or images are embedded here.
+
 ## Owner decision
 
 After reviewing the output and the model-reader versus human-reader trade-off,
@@ -146,4 +249,6 @@ evaluation, because no downstream question-answering comparison was run.
 This is a baseline selection, not approval of unmodified converter output,
 Azure resource sizing, a commercial license purchase, or production readiness.
 No hybrid of both converters has been selected. The
-[design](./design_draft.md) records the chosen mode and remaining gates.
+[approved design](./layout_aware_patterns.md) records the chosen mode and
+remaining gates. The 2026-11-27 community follow-up supports retaining that
+baseline, with the additional column-order limitation documented above.

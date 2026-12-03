@@ -11,6 +11,26 @@ The worker is not connected to production uploads. Use synthetic local PDFs only
 until managed sandbox isolation is verified. Offline model flags are not a
 network security boundary.
 
+The owner selected one-shot ACI with NAT-free Blob handoff as the next hosting
+target. The
+[handoff decision](../../specs/layout-aware-patterns/converter_isolation_research.md#d-one-shot-aci-worker-with-nat-free-blob-handoff)
+requires short-lived exact-blob tokens, HTTPS-only access with certificate and
+hostname verification, externally enforced no-internet access, bounded evidence,
+late-write protection, and independent cleanup targeting five minutes after
+expiry. Blob handoff helpers, a worker wrapper and a metadata-only cleanup job
+are implemented but not deployed or connected to an ACI adapter. NAT-free
+supportability and the Blob/private-registry path still need verification; the
+existing Sandbox contract below is not a drop-in ACI contract.
+
+An owner-authorized
+[parser-free Azure network spike](../../specs/layout-aware-patterns/converter_isolation_research.md#authorized-network-spike-2026-11-28-utc)
+started a digest-pinned Python image without NAT and observed timeouts/no
+replies for tested public, DNS and metadata destinations. The fixed
+`network_probe.py` is diagnostic code, not the converter entrypoint; it never
+receives PDFs or credentials. This does not verify Blob handoff, TLS/SAS
+handling or crash cleanup, and the roughly 108-second trial run does not meet
+the production timing gate.
+
 ## Local checks
 
 From the repository root, using `uv` and Python 3.12:
@@ -21,7 +41,7 @@ uv pip install --python assistant/converter/.venv/bin/python \
   --default-index https://packagefeedproxy.microsoft.io/pypi/simple/ \
   --require-hashes --only-binary=:all: -r assistant/converter/requirements.lock
 PYTHONDONTWRITEBYTECODE=1 assistant/converter/.venv/bin/python -B \
-  -m unittest discover -s assistant/converter -p converter_test.py
+  -m unittest discover -s assistant/converter -p '*test.py'
 ```
 
 The tests call the conversion function with temporary fixture paths. The actual
@@ -35,10 +55,76 @@ cleanup.
 
 The image build context is this directory, targeting Linux amd64. Its allowlist
 excludes tests, virtual environments, caches, and user PDFs. The Python base is
-digest-pinned, and installation uses the Microsoft package proxy. Docker was not
-running during this checkpoint, so the image, Linux memory limits, and XS
-sandbox performance have not been validated. Do not publish or deploy the image
-until the licensing and isolation gates below are resolved.
+digest-pinned, and installation uses the Microsoft package proxy. The Blob
+target now builds locally and runs a generated one-page fixture as UID/GID 10001
+with networking disabled, a read-only root filesystem and all capabilities
+dropped. The local container used one CPU/2 GiB; its conversion child retained
+the existing 512 MiB/25-second limits. This is not an exhaustion test or proof
+of ACI isolation, cold startup or production performance. Do not publish or
+deploy the image until the licensing and isolation gates below are resolved.
+
+## Blob handoff and independent cleanup
+
+The explicit `blob` image target runs `blob_worker.py`; the default build
+remains the original offline worker. The Blob target installs the trusted
+`worker` module in site-packages so isolated Python (`-I`) can import it without
+adding a writable script directory to its search path. The actual Linux image
+passed missing-configuration rejection and synthetic conversion, with its exact
+output bundle accepted by TypeScript. Blob HTTP was mocked for that local round
+trip; Azure transfer, TLS/SAS authorization and platform isolation still need
+their own checks.
+
+`../src/pdf-handoff.ts` reserves a never-reused per-attempt container before
+uploading input or minting tokens. The worker receives only HTTPS read access to
+`source.pdf` and create-only access to `result.tar`, expiring by the absolute
+work deadline (at most 95 seconds, rounded down to whole seconds). Signed
+configuration is for ACI `secureValue` only, never receipts, diagnostics or
+ordinary environment configuration. The wrapper removes it before spawning the
+converter child.
+
+The wrapper connects directly to the configured private endpoint IPv4 address,
+while TLS authenticates the canonical account hostname with certificate/hostname
+verification and TLS 1.2+. No DNS, proxy, redirect or insecure fallback is used.
+Input length/signature/hash are checked before parsing. Conversion retains the
+25-second child bound, with kill/reap on expiry. Output is bounded, uncompressed
+USTAR preserving exact manifest/extraction/PNG bytes; `../src/pdf-bundle.ts`
+reads it without filesystem extraction and reuses the existing evidence
+validator. Handled failures are explicit even though the wrapper exits zero to
+avoid ACI's documented nonzero-exit restart behavior. Exit zero alone never
+means success.
+
+Retirement deletes the entire temporary container, not reusable blob paths.
+Azure permits blob reads/writes for up to 30 seconds after accepting container
+deletion. The controller must durably record its deletion observation, wait at
+least 30 seconds, then observe the container and both blobs absent. Only trusted
+controller state may supply that observation; a caller timestamp is not proof.
+This establishes Blob retirement only, not ACI/provider-operation cleanup or
+permission to release admission or publish.
+
+`../src/pdf-cleanup-main.ts` is an independent, content-free reaper, not a
+second preparation pipeline. It validates complete owned inventories before
+deletion, skips unexpired attempts, retires containers before groups and
+surfaces uncertain or overdue outcomes. It never converts, reviews, retries
+conversion, publishes or releases admission. Its separate identity has container
+metadata-read/delete and ACI read/delete authority, no blob DataActions, SAS
+signing, group create/exec or project-store access.
+
+The undeployed `../infra/pdf-scratch.bicep` adds a separate scratch account,
+private endpoint and account-specific worker NSG; the NSG must still be
+associated with the delegated worker subnet and effective policy verified.
+`../infra/pdf-cleanup.bicep` defines the separate hosted job, manual by default.
+Build its Deno image from `assistant/` with `--target pdf-cleanup`; this target
+caches the cleanup entrypoint without building browser assets. Its local image
+loads frozen dependencies without networking and rejects missing identity or an
+unsafe resource-group scope. The default service image's browser build hit an
+unrelated esbuild registry download failure in this environment; the cleanup
+target does not require that download. No TLS verification was disabled. The
+job's one-minute schedule requires explicit opt-in after synthetic checks.
+Actual Azure permissions, SAS replay/expiry/late writes, controller-loss cleanup
+and external overdue/failure alerts remain unverified. No private PDF was
+uploaded. The 30-second retirement window also needs to fit the unchanged
+105-second parent deadline; the old ten-second cleanup reserve is not sufficient
+proof.
 
 ## Evidence contract
 
@@ -63,6 +149,101 @@ an injected reader, which must enforce limits while streaming. PNG checking is
 structural (signature, RGB header, dimensions, bounded chunks, image data and
 terminal IEND), not decoding or CRC verification. No storage publication or
 Azure SDK transport is implemented here.
+
+Pattern review remains outside the worker. The injected Deno review path keeps
+source text unchanged and records cited, impact-bearing findings for triage;
+model attribution is not proof of a converter defect. The quality loop is
+documented in the
+[assistant status](../README.md#layout-aware-pdf-implementation-status). The
+selected heuristic mode still interleaves a short, aligned-column fixture:
+[#5](https://github.com/scooley/recipe-reader/issues/5) links the investigation.
+Its column-order regression is explicitly `expectedFailure`, while a separate
+check requires all markers to survive. A future fix must make the ordering test
+an unexpected success, prompting verification and promotion to an ordinary
+passing regression. No local layout engine or converter-mode switch was added.
+
+## Sandbox lifecycle boundary
+
+The Python worker remains stateless across requests. The separate Deno
+`SandboxConverter` in `../src/sandbox.ts` owns coordination through an injected
+`SandboxTransport`; no Azure adapter is enabled. Its transport exposes fixed
+source-write, converter-execution and artifact-read operations, not arbitrary
+commands, source URLs, storage credentials, or user filenames. Resource/poller
+identifiers are bounded group-local tokens, not URLs or serialized API bodies.
+
+The controller uses exact-ETag state changes and a create-if-absent admission
+record at `state/preparation/admission.json`. A per-attempt receipt under
+`state/preparation/attempts/<UUID>.json` reserves retry identity before
+creation. Receipts contain only IDs, source hashes/lengths, immutable image
+references, deadlines and outcomes. Ownership labels precede creation; reported
+poller IDs and returned sandbox IDs are persisted before input transfer. A
+repeated attempt ID never starts another conversion or overwrites its historical
+receipt. Converted artifacts are returned in memory only after successful
+validation and confirmed cleanup; `converted` in a receipt does not mean project
+publication.
+
+Before sending input, the controller requires verified image/digest and resource
+matches, no runtime-injected environment overrides, identities, ports, volumes
+or connections, and effective full-inspection deny-all egress with no bypass or
+allow rules. It also requires verified bounded termination and source/snapshot
+deletion after controller loss. Immutable image defaults are reviewed
+separately. Missing observations fail closed; an adapter must not manufacture
+these facts from an absent SDK field, requested policy, or configuration flag.
+
+Work ends before the 105-second parent deadline to leave at least 10 seconds for
+persistence/cleanup. Cancellation ends ordinary work but does not cancel the
+bounded cleanup attempt. Recovery gets a fresh cleanup-only window, cannot
+interrupt an unexpired active attempt, and never uploads or executes again.
+Deadline passage alone does not release admission.
+
+Reconciliation must enumerate the complete owned resource set, verify ownership
+and snapshot parentage, and explicitly establish absence of every known missing
+ID. It must also confirm all issued and automatic provider operations are
+terminal: an empty label listing alone cannot exclude a late create or snapshot.
+Observed IDs are durably recorded before deletion. Uncertain creation,
+incomplete enumeration, late snapshots, or unconfirmed deletion retain recovery
+pointers and block new attempts. A cleaned receipt is archived before the
+conditional admission release. No receipt pruning or background queue is
+implemented.
+
+These are fake-transport contract tests, **not proof of Azure isolation**. The
+injected `POST /v1/projects/from-pdf` service path now registers the attempt
+under a hidden project's source fence before transfer, preserves exact validated
+extraction bytes, and conditionally publishes registered evidence only after
+confirmed sandbox cleanup. Its separate service admission spans review and
+publication; the converter receives the same absolute parent deadline, not a
+fresh 105-second allowance. Owner-only receipts support cleanup without
+reconversion. Unknown cleanup retains admission, late content writes cannot
+restore sealed evidence, and unconfirmed initial root writes are blocked by
+content-free tombstones. Published evidence participates in ordinary project
+completion/deletion. No production transport is configured, and the legacy PDF
+attachment path has not yet been switched; all-call-site cutover remains a
+release gate.
+
+### Official SDK gate
+
+This gate concerns the previous Container Apps Sandbox candidate, not ACI.
+
+Offline assessment of `@azure/containerapps-sandbox@1.0.0-beta.1` confirmed Deno
+imports/types and `SandboxGroupClient`/`endpointForRegion` availability. A fake
+HTTP transport demonstrated that `files.read` still sends an already-cancelled
+request without forwarding its abort signal; the API buffers a complete
+`Uint8Array` and offers no streaming size bound. The published `Sandbox` model
+also omits observations needed to verify runtime identities, volume attachments,
+and egress-proxy bypass. It cannot currently satisfy the transport contract. The
+release registry was rechecked during service integration and still exposes only
+`1.0.0-beta.1`; no newer SDK resolves these gates.
+
+No live SDK dependency, custom REST endpoint, CLI wrapper, or sidecar fallback
+was added. A future adapter must resolve those gaps and verify actual service
+behavior, file transfer/command deadlines, image startup behavior, effective
+network/identity restrictions, provider-operation reconciliation, and bounded
+termination/retention on controller failure before accepting private PDFs.
+
+The assessment used the published package and the official
+[egress](https://sandboxes.azure.com/docs/sandboxes/sandbox/egress) and
+[file-transfer](https://sandboxes.azure.com/docs/sandboxes/sandbox/files)
+documentation; it made no Azure requests.
 
 ## Dependencies and unresolved licensing
 

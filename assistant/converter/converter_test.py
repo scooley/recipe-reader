@@ -134,6 +134,37 @@ class ConverterTests(unittest.TestCase):
                 self.assertEqual(worker.digest(content), page[key]["sha256"])
                 self.assertEqual(len(content), page[key]["size"])
 
+    def sparse_columns_markdown(self):
+        left = [
+            "ALPHA SECTION", "Alpha step one.",
+            "Alpha step two.", "Alpha section ends.",
+        ]
+        right = [
+            "BETA SECTION", "Beta step one.",
+            "Beta step two.", "Beta section ends.",
+        ]
+        document = pymupdf.open()
+        page = document.new_page(width=612, height=792)
+        for row, (a, b) in enumerate(zip(left, right)):
+            page.insert_text((40, 70 + row * 22), a, fontsize=11)
+            page.insert_text((330, 70 + row * 22), b, fontsize=11)
+        self.save(document)
+        worker.convert(self.source, self.output)
+        return self.evidence(1)["markdown"], left + right
+
+    def test_sparse_columns_retain_all_instruction_markers(self):
+        markdown, markers = self.sparse_columns_markdown()
+        for marker in markers:
+            self.assertIn(marker, markdown)
+        self.assertEqual(len(self.evidence(1)["lines"]), 8)
+
+    # https://github.com/scooley/recipe-reader/issues/5: promote after a verified fix.
+    @unittest.expectedFailure
+    def test_sparse_aligned_columns_preserve_serial_section_order(self):
+        markdown, markers = self.sparse_columns_markdown()
+        positions = [markdown.index(marker) for marker in markers]
+        self.assertEqual(positions, sorted(positions))
+
     def test_text_only_input_is_repeatable_without_ocr_or_layout_models(self):
         self.save(self.simple_document())
         with (

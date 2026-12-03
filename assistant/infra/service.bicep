@@ -190,7 +190,7 @@ resource app 'Microsoft.App/containerApps@2025-01-01' = {
                 port: 8080
                 scheme: 'HTTP'
               }
-              periodSeconds: 10
+              periodSeconds: 1
               timeoutSeconds: 3
               failureThreshold: 30
             }
