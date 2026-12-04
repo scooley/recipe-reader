@@ -4,33 +4,49 @@ Python LiveKit Agents adapter for the existing Deno application service. The
 browser sends audio directly to LiveKit; documents and saved records remain
 behind the application's named HTTP operations.
 
-## Local setup
+## Local testing with Docker
 
-Use Python 3.11 or newer, [uv](https://docs.astral.sh/uv/), and
-[LiveKit CLI 2.19 or newer](https://docs.livekit.io/reference/developer-tools/livekit-cli/).
+From the repository root, run the voice-agent tests with Docker Compose. No
+host Python, uv, LiveKit CLI, or credentials are required:
 
 ```sh
 cd voice-agent
-uv sync --frozen
-cp .env.example .env.local
-uv run -m livekit.agents download-files
+docker compose run --rm --build test
 ```
 
-Populate the ignored `.env.local` through your existing secret-handling process.
-Use the backend's existing service token, not a new token. Copy the initial
-model and voice choices from Builder so the migration does not also change the
-voice pipeline. Inference model IDs must use LiveKit's supported model names;
-the example deliberately does not choose a billed model for you.
+Rerun the same command after pulling or editing code. [Compose](compose.yaml)
+builds the tracked [Dockerfile](Dockerfile) from the current checkout and
+reuses cached layers. The first build needs internet access to fetch the
+locked dependencies and plugin assets. The **test run** has networking
+disabled and mounts the current tests read-only; it cannot start a real call.
+`--rm` removes the test container but keeps the local image. Keep the
+Dockerfile, dependency lock, Compose services, and tests in sync with agent
+changes; there is no image archive to check in or registry to publish to.
 
-Register a local worker on an explicit non-production deployment:
+### Live worker (opt-in)
+
+For a real browser trial, first configure the signed-in backend as described
+below. Copy `.env.example` to `.env.local` if you don't already have one.
+Populate it through your existing secret-handling process: use the same
+LiveKit project as the backend, its existing service token, and the supported
+model and voice IDs selected for the trial. `ASSISTANT_URL` must be reachable
+from the worker. Use an HTTPS backend origin; `localhost` inside a container
+is the container itself. Do not send the service token over plain HTTP to a
+Docker hostname.
+
+From `voice-agent/`, start the worker in the foreground:
 
 ```sh
-lk agent dev --deployment local agent.py
+docker compose --profile live run --rm --build worker
 ```
 
-Starting a worker connects to LiveKit; actual conversation uses inference
-credits. Offline tests below require neither. Check access and retention
-settings before using private sources.
+This uses the same image as the tests, with the normal SDK worker entrypoint
+and deployment explicitly set to `local`. No host microphone is mounted;
+use your desktop browser. Starting the worker connects to LiveKit. A real
+conversation uses inference credits: use synthetic sources first, and verify
+access and retention before using private ones. End the call with **Stop**,
+then press Ctrl-C in the terminal to stop the worker. Compose does not
+provision the backend, change cloud configuration, or deploy the worker.
 
 ## Application connection
 
@@ -41,9 +57,8 @@ In the Deno application's environment, configure:
 - `LIVEKIT_AGENT_NAME=recipe-assistant-sdk`, matching the Python agent.
 - `LIVEKIT_AGENT_DEPLOYMENT=local`, matching the local worker registration.
 
-The CLI normally chooses a random development deployment; that would not match
-the backend's `production` default. Always set the matching deployment
-explicitly when connecting the integrated page to a local worker.
+The backend defaults to `production`; set it to `local` explicitly for this
+trial or the browser session will not dispatch to the Compose worker.
 
 Keep the application's existing Entra and Blob configuration. For a localhost
 page, the SPA's permitted redirect URIs must include that exact local redirect;
@@ -86,11 +101,9 @@ The SDK adapter does not introduce new correction/attribution operations beyond
 the existing progress/modification tool set. Newly added backend correction
 features require a separate tool integration rather than overloading notes.
 
-## Offline validation
+## Backend validation
 
 ```sh
-uv run python -m unittest discover -s tests -v
-uv run agent.py --help
 cd ../assistant
 deno task check
 deno task build:web
@@ -121,11 +134,10 @@ files and tests are excluded from the build context.
 
 Local validation built the Linux AMD64 image and ran all 10 adapter/tool-schema
 tests inside it with networking disabled. Native Silero VAD loading and non-root
-execution also passed. Separately, LiveKit CLI 2.20.2 registered the SDK worker
-under deployment `local` with an isolated LiveKit 1.13.11 development server;
-the worker responded to its health check and deregistered cleanly on stop. That
-registration test created no conversation or model job and does not verify Cloud
-routing, browser media, or paid inference.
+execution also passed. The Compose worker registered as `recipe-assistant-sdk`
+on deployment `local` with an isolated LiveKit 1.13.11 development server,
+without the host CLI. That registration test created no conversation or model
+job and does not verify Cloud routing, browser media, or paid inference.
 
 ## Deployment status
 
