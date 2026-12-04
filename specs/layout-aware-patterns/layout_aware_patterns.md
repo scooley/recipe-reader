@@ -753,6 +753,19 @@ unsettled even if resource reads return 404. No production startup enablement or
 deployment is included; live isolation, authorization, registry, handoff and
 timing remain release gates.
 
+**Infrastructure preflight checkpoint:** `assistant/src/aci-pdf-policy.ts` reads
+six pinned ARM resources before source transfer and checks succeeded
+subnet/NSG/private-endpoint configuration, scratch account security/retention
+settings and the digest-pinned, separately identified scheduled cleanup job.
+It shares bounded ARM I/O with the worker transport and performs no writes or
+automatic repairs. A required runtime-evidence callback still supplies
+independently verified isolation/TLS/image/cleanup observations; configuration
+checks never synthesize affirmative flags. Synthetic drift and cancellation
+tests include the converter admission path, proving a rejected preflight cannot
+write PDF bytes, mint SAS or create a worker. Actual network enforcement,
+cleanup executions/RBAC, registry access and startup feasibility remain
+unverified; no production enablement is included.
+
 ### Phase 3: Atomic project operations and external API
 
 **Read-side checkpoint (2026-12-03):** `working-instructions.ts` derives section

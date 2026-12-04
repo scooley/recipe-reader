@@ -196,6 +196,42 @@ Reference contracts:
 [ACI delete](https://learn.microsoft.com/en-us/rest/api/container-instances/container-groups/delete?view=rest-container-instances-2025-09-01),
 and [ARM asynchronous operations](https://learn.microsoft.com/en-us/azure/azure-resource-manager/management/async-operations).
 
+### Read-only infrastructure preflight
+
+`../src/aci-pdf-policy.ts` adds `AzureAciPdfPolicyVerifier` for the transport's
+`verifyPolicy` callback. Its pinned infrastructure scope identifies the worker
+NSG, Blob private endpoint and separate endpoint subnet, scratch account, and
+cleanup job/image/environment/identity. Before each source transfer it reads six
+fixed ARM resources in parallel, using the same bounded HTTP helper as the worker
+transport (`../src/pdf-arm.ts`); it never follows resource IDs or URLs from a
+response. There is no positive-result cache, infrastructure write or automatic
+repair.
+
+The preflight requires a succeeded subnet with default outbound disabled, no
+NAT/route/service endpoint bypass, the exact associated NSG and ACI delegation.
+It matches the five account-specific rules from `pdf-scratch.bicep`, including
+explicit DNS/IMDS denials and a single private Blob TCP/443 allow. The approved
+private endpoint must bind the pinned Blob account and IP on the separate
+endpoint subnet. Shared keys/public Blob access, weak TLS, Blob versioning,
+retention, change feed and restore must remain disabled as appropriate.
+
+The cleanup job must have the pinned digest, environment and user-assigned
+identity/client ID, the metadata-only entrypoint and exact target settings,
+and the opt-in every-minute schedule rather than the template's manual default.
+A mismatched job, additional container or changed command/environment fails
+closed. This checks configured cleanup, not its execution history or effective
+RBAC.
+
+Only after these configuration checks does the verifier call its required
+`runtimeEvidence` provider and validate that provider's independent observations.
+It does not set network, TLS, non-root or cleanup policy flags to true itself.
+Effective NSG behavior, actual endpoint connectivity, image isolation,
+SAS permissions/expiry, successful controller-loss cleanup, least-privilege
+permissions and startup timing remain live verification gates. Configuration
+reads are not atomic and do not prevent subsequent drift; they are not a
+runtime isolation guarantee. No runtime-evidence provider or production
+enablement is supplied by this checkpoint.
+
 ## Evidence contract
 
 `manifest.json` binds results to the input's SHA-256 and length. Each ordered

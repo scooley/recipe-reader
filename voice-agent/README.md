@@ -13,7 +13,7 @@ Use Python 3.11 or newer, [uv](https://docs.astral.sh/uv/), and
 cd voice-agent
 uv sync --frozen
 cp .env.example .env.local
-uv run agent.py download-files
+uv run -m livekit.agents download-files
 ```
 
 Populate the ignored `.env.local` through your existing secret-handling process.
@@ -26,12 +26,6 @@ Register a local worker on an explicit non-production deployment:
 
 ```sh
 lk agent dev --deployment local agent.py
-```
-
-If the CLI is not installed yet, the pinned SDK also provides:
-
-```sh
-LIVEKIT_AGENT_DEPLOYMENT=local uv run agent.py dev
 ```
 
 Starting a worker connects to LiveKit; actual conversation uses inference
@@ -106,16 +100,42 @@ deno test --allow-read --allow-env --allow-sys=osRelease \
 
 These checks use synthetic data and mocked HTTP; they do not prove live speech,
 browser microphone permission, actual model grounding, or cloud cleanup. Live
-audio trials and model-backed conversation tests remain approval-gated. The
-LiveKit CLI itself and the Docker image have not been validated locally.
+audio trials and model-backed conversation tests remain approval-gated.
+
+## Linux image validation
+
+From this directory, build the deployment architecture even on Apple Silicon:
+
+```sh
+docker build --platform linux/amd64 --tag recipe-reader-voice-agent:local .
+docker run --rm --platform linux/amd64 --network none \
+  recipe-reader-voice-agent:local uv run --frozen agent.py --help
+docker run --rm --platform linux/amd64 --network none \
+  recipe-reader-voice-agent:local /app/.venv/bin/python -c \
+  'from livekit.plugins import silero; silero.VAD.load(); print("VAD ready")'
+```
+
+The image installs locked dependencies without retaining the package download
+cache and downloads plugin assets as the non-root runtime user. Environment
+files and tests are excluded from the build context.
+
+Local validation built the Linux AMD64 image and ran all 10 adapter/tool-schema
+tests inside it with networking disabled. Native Silero VAD loading and non-root
+execution also passed. Separately, LiveKit CLI 2.20.2 registered the SDK worker
+under deployment `local` with an isolated LiveKit 1.13.11 development server;
+the worker responded to its health check and deregistered cleanly on stop. That
+registration test created no conversation or model job and does not verify Cloud
+routing, browser media, or paid inference.
 
 ## Deployment status
 
-A Dockerfile and locked dependencies are supplied, but no image has been built
-or deployed here. The Azure template's LiveKit secret/configuration wiring and
-the LiveKit deployment must be completed through the repository's Swamp
-integration process, after approval. Keep the existing Builder deployment until
-the integrated experience and private-access boundary have been verified.
+The Docker image has been built locally, not published or deployed. The Azure
+template now supports the optional LiveKit settings, including secret-backed API
+credentials, and compiles with voice disabled or enabled using synthetic
+parameters. Actual credential provisioning and the LiveKit deployment still
+require the repository's Swamp integration process and approval. Keep the
+existing Builder deployment until the integrated experience and private-access
+boundary have been verified.
 
 See the [migration plan](../specs/livekit-sdk-migration/plan.md) for the cutover
 gates. Do not enable a public development token server or public embed. Do not

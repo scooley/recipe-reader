@@ -9,6 +9,7 @@ import {
   validAciPdfProfile,
 } from "./aci-pdf.ts";
 import { HttpError } from "./errors.ts";
+import { type PdfArmReply as Reply, pdfArmRequest } from "./pdf-arm.ts";
 import { withPdfAbort } from "./pdf-converter.ts";
 import { setTimeout as sleep } from "node:timers/promises";
 
@@ -18,7 +19,6 @@ const terminal = ["Succeeded", "Failed", "Canceled"];
 const uuid = /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/;
 const workerCommand = ["python", "-I", "-B", "/app/blob_worker.py"];
 type Json = Record<string, unknown>;
-type Reply = { status: number; body: unknown; headers: Headers };
 
 function failure(kind: "transport" | "policy" | "state" = "transport"): never {
   throw new HttpError(
@@ -140,72 +140,15 @@ export class AzureAciPdfTransport implements AciPdfTransport {
   ): Promise<Reply> {
     if (!this.operationPath(path)) this.attempt(path);
     if (method !== "GET" && this.operationPath(path)) failure("state");
-    const bounded = AbortSignal.any([signal, AbortSignal.timeout(10_000)]);
-    try {
-      return await withPdfAbort(bounded, async () => {
-        const token = await this.options.credential.getToken(
-          `${origin}/.default`,
-          { abortSignal: bounded },
-        );
-        if (!token?.token) failure();
-        bounded.throwIfAborted();
-        const response = await this.request(
-          `${origin}${path}?api-version=${apiVersion}`,
-          {
-            method,
-            redirect: "error",
-            signal: bounded,
-            headers: {
-              authorization: `Bearer ${token.token}`,
-              "content-type": "application/json",
-            },
-            body: body === undefined ? undefined : JSON.stringify(body),
-          },
-        );
-        const reader = response.body?.getReader();
-        const chunks: Uint8Array[] = [];
-        let length = 0;
-        try {
-          bounded.throwIfAborted();
-          if (reader) {
-            while (true) {
-              const { done, value } = await withPdfAbort(
-                bounded,
-                () => reader.read(),
-              );
-              if (done) break;
-              length += value.length;
-              if (length > 256 * 1024) failure();
-              chunks.push(value);
-            }
-          }
-        } finally {
-          if (reader) {
-            await reader.cancel();
-            reader.releaseLock();
-          }
-        }
-        const bytes = new Uint8Array(length);
-        let offset = 0;
-        for (const chunk of chunks) {
-          bytes.set(chunk, offset);
-          offset += chunk.length;
-        }
-        return {
-          status: response.status,
-          headers: response.headers,
-          body: length
-            ? JSON.parse(
-              new TextDecoder("utf-8", { fatal: true }).decode(bytes),
-            )
-            : null,
-        };
-      });
-    } catch (error) {
-      if (signal.aborted) throw signal.reason;
-      if (error instanceof HttpError) throw error;
-      failure();
-    }
+    return await pdfArmRequest(
+      this.options.credential,
+      this.request,
+      method,
+      path,
+      apiVersion,
+      signal,
+      body,
+    );
   }
 
   private owned(body: unknown, groupId: string): Json {

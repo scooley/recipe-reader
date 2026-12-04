@@ -356,11 +356,24 @@ before further inspection; authenticated interaction and real media behavior
 remain unverified. The temporary server was stopped. System Python was not
 modified; pip was updated only in the isolated development tooling environment.
 
+The deployment-readiness slice now wires optional LiveKit settings into the
+Azure template, using secret references for both API credentials and no secret
+outputs. Bicep 0.49.2 compiled the template and both voice-disabled and
+voice-enabled parameter sets using synthetic values. The Linux AMD64 agent image
+built successfully; all 10 Python tests also passed inside it with networking
+disabled, and native VAD loading and non-root execution were verified.
+
+LiveKit CLI 2.20.2 registered the actual SDK worker under deployment `local`
+with an isolated local LiveKit 1.13.11 server. Its health check responded and
+the worker deregistered cleanly on stop. Both temporary services were stopped.
+This test created no conversation or model job; it does not establish Cloud
+dispatch or browser media behavior.
+
 Repository observations establish design inputs, not deployed-system validation.
-The live Builder configuration, SDK interoperability, actual retention, measured
-latency/cost, and browser audio behavior still require the Phase 1 and Phase 4
-checks. No credentials were accessed and no resources were deployed for this
-plan.
+The live Builder configuration, Cloud interoperability, actual retention,
+measured latency/cost, and browser audio behavior still require the Phase 1 and
+Phase 4 checks. No private credentials were accessed, no cloud resources were
+changed, and no paid inference was run.
 
 Official documentation consulted on 2026-12-03:
 

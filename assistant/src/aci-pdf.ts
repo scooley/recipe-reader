@@ -266,7 +266,10 @@ function decode(input: Uint8Array): AciPdfReceipt {
   }
 }
 
-function verifyPolicy(policy: AciPdfPolicy, profile: AciPdfProfile): void {
+export function verifyAciPdfPolicy(
+  policy: AciPdfPolicy,
+  profile: AciPdfProfile,
+): void {
   if (
     !policy || policy.image !== profile.image ||
     policy.account !== profile.account ||
@@ -480,7 +483,7 @@ export class AciPdfConverter implements PdfConverter {
         ) throw failure("aci_pdf_state");
       };
       await active();
-      verifyPolicy(
+      verifyAciPdfPolicy(
         await bounded(
           workSignal,
           () => this.transport.verifyPolicy({ ...this.profile }, workSignal),

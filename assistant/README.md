@@ -41,8 +41,10 @@ For integrated voice, supply all of `LIVEKIT_URL` (a `wss://` origin),
 `LIVEKIT_AGENT_DEPLOYMENT` defaults to `production`; use `local` with a local
 worker registered under that deployment. These credentials stay server-side.
 Without them, the page explicitly disables voice while source management works.
-The current Bicep templates do not yet wire these additional LiveKit settings;
-production secret/configuration provisioning remains a separate cutover step.
+The service Bicep template accepts these optional settings and stores both
+LiveKit credentials as Container App secrets. Leaving the group omitted keeps
+voice disabled; a partial group is rejected rather than silently ignored.
+Actual credential provisioning and production enablement remain cutover steps.
 
 The owner-only `POST /v1/voice/session` endpoint selects the displayed project and
 issues a five-minute, microphone-only room token with explicit agent dispatch.
@@ -229,6 +231,26 @@ Edit `infra/service.local.bicepparam`:
 The selected subscription supplies `entraTenantId`; `entraScope` defaults to
 `access_as_user`. No account names, container names, or managed identity IDs
 need to be copied by hand.
+
+#### Optional integrated voice
+
+Uncomment the full LiveKit group in `infra/service.local.bicepparam`:
+
+- `livekitUrl`: the project's secure WebSocket origin.
+- `livekitAgentName`: `recipe-assistant-sdk`, matching the deployed Python worker.
+- `livekitApiKey` and `livekitApiSecret`: read from the deployment process's
+  `LIVEKIT_API_KEY` and `LIVEKIT_API_SECRET` environment values, not literals.
+- `livekitAgentDeployment`: normally `production`; it must match the worker.
+
+Retrieve both LiveKit credentials from the existing vault using the same guarded
+handoff pattern as the service token below. Require all three retrievals to
+succeed before a voice-enabled deployment, and unset all three values afterward.
+For LiveKit values, validate nonempty, non-whitespace strings; the 32-character
+minimum below is specific to the service token, not the LiveKit API key.
+The bearer-token-only command below is sufficient only when voice is disabled.
+Do not print secrets, use shell tracing, or save compiled parameter JSON with
+real values. The template uses `secretRef` bindings for both LiveKit credentials;
+neither appears in deployment outputs.
 
 Store the token in the [existing vault](#authentication-and-the-existing-vault)
 first. Load it without displaying it, and deploy only if retrieval succeeds. Run
@@ -473,6 +495,11 @@ resource inspection/deletion. It requires an explicit isolation-evidence
 provider; there are no affirmative policy defaults or production startup
 enablement. Simulated ARM responses also exercise the complete controller
 path. These tests do not establish Azure isolation or cold-start feasibility.
+`src/aci-pdf-policy.ts` now supplies the read-only infrastructure preflight:
+six pinned ARM reads check the subnet/NSG, Blob endpoint/account/retention, and
+scheduled cleanup job before consulting a required independent runtime-evidence
+provider. Drift or missing evidence blocks source transfer; configuration alone
+never produces affirmative isolation flags. Production remains disabled.
 
 The Deno-side `src/sandbox.ts` controller now provides an injected lifecycle
 boundary without adding state to the Python worker. It conditionally admits one
