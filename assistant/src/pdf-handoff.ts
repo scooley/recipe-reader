@@ -103,8 +103,8 @@ export class PdfBlobGrant {
 export class PdfBlobHandoff {
   constructor(
     private readonly scratch: PdfScratch,
-    private readonly account: string,
-    private readonly endpointIp: string,
+    readonly account: string,
+    readonly endpointIp: string,
     private readonly now: () => number = Date.now,
   ) {
     const parts = endpointIp.split(".").map(Number);

@@ -17,6 +17,8 @@ import {
   type PageTransport,
 } from "./sources.ts";
 import type { ObjectStore } from "./storage.ts";
+import type { PdfConverter } from "./pdf-converter.ts";
+import { createVoiceSession } from "./voice.ts";
 
 const JSON_LIMIT = 16 * 1024;
 const UPLOAD_LIMIT = MAX_PDF_BYTES + 256 * 1024;
@@ -80,21 +82,31 @@ async function readBody(request: Request, limit: number): Promise<Uint8Array> {
   return bytes;
 }
 
-async function bodyJson(request: Request): Promise<Record<string, unknown>> {
+async function bodyJson(
+  request: Request,
+  instructionChange = false,
+): Promise<Record<string, unknown>> {
   if (
     request.headers.get("content-type")?.split(";")[0].trim() !==
       "application/json"
   ) {
     throw new HttpError(415, "unsupported_body", "Expected application/json");
   }
-  const bytes = await readBody(request, JSON_LIMIT);
+  const bytes = await readBody(
+    request,
+    instructionChange ? 512 * 1024 : JSON_LIMIT,
+  );
   let text: string;
   try {
     text = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
   } catch {
     throw new HttpError(400, "invalid_json", "Expected UTF-8 JSON");
   }
-  return requireObject(parseJson<unknown>(text));
+  const body = requireObject(parseJson<unknown>(text));
+  if (bytes.length > JSON_LIMIT && body.instructionChange === undefined) {
+    throw new HttpError(413, "body_too_large", "Ordinary JSON exceeds 16 KiB");
+  }
+  return body;
 }
 
 async function pdfForm(request: Request): Promise<FormData> {
@@ -160,20 +172,43 @@ export function createApp(
   options: {
     auth?: Auth;
     pageTransport?: PageTransport;
-    pdfPreparation?: {
-      transport: SandboxTransport;
-      image: SandboxImage;
-      review?: { transport: PatternReviewTransport; prices: ModelPrices };
-    };
+    pdfPreparation?:
+      & ({
+        transport: SandboxTransport;
+        image: SandboxImage;
+        converter?: never;
+      } | {
+        converter: PdfConverter;
+        transport?: never;
+        image?: never;
+      })
+      & {
+        review?: { transport: PatternReviewTransport; prices: ModelPrices };
+      };
   } = {},
 ): (request: Request) => Promise<Response> {
   const auth = options.auth ?? new Auth(config);
   const projects = new Projects(store);
+  const voiceOrigins = config.voice
+    ? [config.voice.url, config.voice.url.replace(/^wss:/, "https:")]
+    : [];
+  if (config.voice) {
+    const hostname = new URL(config.voice.url).hostname;
+    for (const domain of ["livekit.cloud", "livekit.run"]) {
+      if (hostname.endsWith(`.${domain}`)) {
+        voiceOrigins.push(`wss://*.${domain}`, `https://*.${domain}`);
+      }
+    }
+  }
   const pdf = options.pdfPreparation;
   const imports = new PdfImports(
     store,
     projects,
-    pdf ? new SandboxConverter(store, pdf.transport, pdf.image) : null,
+    pdf
+      ? pdf.converter !== undefined
+        ? pdf.converter
+        : new SandboxConverter(store, pdf.transport, pdf.image)
+      : null,
     {
       transport: pdf?.review?.transport ?? null,
       budget: pdf?.review ? new ModelBudget(store, pdf.review.prices) : null,
@@ -233,6 +268,7 @@ export function createApp(
           ? `${config.audience}/${config.scope}`
           : `api://${config.audience}/${config.scope}`,
         redirectPath: "/manage/redirect",
+        voiceEnabled: Boolean(config.voice),
       });
     }
     if (
@@ -255,10 +291,14 @@ export function createApp(
             "content-security-policy":
               `default-src 'none'; script-src 'self' 'nonce-${nonce}'; ` +
               `style-src 'self' 'nonce-${nonce}'; connect-src 'self' ` +
-              `https://login.microsoftonline.com; frame-src ` +
+              `https://login.microsoftonline.com ${
+                voiceOrigins.join(" ")
+              }; frame-src ` +
               `https://login.microsoftonline.com; img-src 'self' data:; ` +
               `form-action 'none'; base-uri 'none'; frame-ancestors 'none'`,
-            "permissions-policy": "camera=(), microphone=()",
+            "permissions-policy": path === "/manage/redirect"
+              ? "camera=(), microphone=()"
+              : "camera=(), microphone=(self)",
           },
         },
       );
@@ -298,6 +338,17 @@ export function createApp(
       await authorize(request, "shared");
       return json(await projects.state());
     }
+    if (method === "POST" && path === "/v1/voice/session") {
+      await authorize(request, "page");
+      return json(
+        await createVoiceSession(
+          config.voice,
+          projects,
+          await bodyJson(request),
+        ),
+        201,
+      );
+    }
     if (path === "/v1/projects") {
       if (method === "GET") {
         await authorize(request, "shared");
@@ -336,6 +387,47 @@ export function createApp(
         await authorize(request, "voice");
         await projects.requireActive(id);
         return json(await projects.sourceText(id));
+      }
+      if (method === "GET" && operation === "working-instructions") {
+        const actor = await auth.authorize(request, "shared");
+        if (actor === "voice") await projects.requireActive(id);
+        const parameters = url.searchParams;
+        if (
+          [...parameters.keys()].some((key) =>
+            !["sectionId", "expectedRevision", "notesCursor", "additionsCursor"]
+              .includes(key)
+          ) ||
+          ["expectedRevision", "notesCursor", "additionsCursor"].some((key) =>
+            parameters.getAll(key).length > 1
+          )
+        ) {
+          throw new HttpError(
+            400,
+            "invalid_input",
+            "Invalid working-read query",
+          );
+        }
+        const revision = parameters.get("expectedRevision");
+        if (revision !== null && !/^[1-9]\d*$/.test(revision)) {
+          throw new HttpError(
+            400,
+            "invalid_input",
+            "Invalid expected revision",
+          );
+        }
+        const sectionIds = parameters.getAll("sectionId");
+        const result = await projects.workingInstructions(id, {
+          activeOnly: actor === "voice",
+          ...(revision === null ? {} : { expectedRevision: Number(revision) }),
+          ...(sectionIds.length ? { sectionIds } : {}),
+          ...(parameters.has("notesCursor")
+            ? { notesCursor: parameters.get("notesCursor")! }
+            : {}),
+          ...(parameters.has("additionsCursor")
+            ? { additionsCursor: parameters.get("additionsCursor")! }
+            : {}),
+        });
+        return json(result);
       }
       const sourcePage = operation.match(/^source-pages\/([1-9]\d?)$/);
       if (method === "GET" && sourcePage) {
@@ -387,11 +479,23 @@ export function createApp(
         );
       }
       if (method === "POST" && operation === "modifications") {
-        await authorize(request, "voice");
-        await projects.requireActive(id);
-        const body = await bodyJson(request);
+        const actor = await auth.authorize(request, "shared");
+        if (actor === "voice") await projects.requireActive(id);
+        const body = await bodyJson(request, true);
+        if (actor === "page" && body.instructionChange === undefined) {
+          throw new HttpError(
+            403,
+            "wrong_caller",
+            "Notes-only modifications require the voice caller",
+          );
+        }
         return json(
-          await projects.reportModification(id, body.expectedRevision, body),
+          await projects.reportModification(
+            id,
+            body.expectedRevision,
+            body,
+            actor,
+          ),
         );
       }
       const followUp = operation.match(/^follow-ups\/([^/]+)\/complete$/);

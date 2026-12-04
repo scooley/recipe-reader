@@ -11,5 +11,13 @@ param entraSpaClientId = '00000000-0000-0000-0000-000000000003'
 // Never replace it with a literal secret or commit generated parameter JSON.
 param assistantApiToken = readEnvironmentVariable('ASSISTANT_API_TOKEN')
 
+// Optional integrated voice: leave all four omitted to keep source management only.
+// Otherwise supply the full group. Fetch keys through the same guarded vault handoff.
+// param livekitUrl = 'wss://YOUR-PROJECT.livekit.cloud'
+// param livekitAgentName = 'recipe-assistant-sdk'
+// param livekitApiKey = readEnvironmentVariable('LIVEKIT_API_KEY')
+// param livekitApiSecret = readEnvironmentVariable('LIVEKIT_API_SECRET')
+// param livekitAgentDeployment = 'production'
+
 // Enable only for the synthetic header proof, then change back to false and redeploy.
 param enableAuthProbe = false

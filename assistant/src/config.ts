@@ -1,5 +1,13 @@
 import { HttpError } from "./errors.ts";
 
+export interface VoiceConfig {
+  url: string;
+  apiKey: string;
+  apiSecret: string;
+  agentName: string;
+  deployment: string;
+}
+
 export interface Config {
   token: string;
   previousToken?: string;
@@ -15,6 +23,7 @@ export interface Config {
   host: string;
   port: number;
   authProbe: boolean;
+  voice?: VoiceConfig;
 }
 
 export function readConfig(env: Record<string, string | undefined>): Config {
@@ -72,6 +81,40 @@ export function readConfig(env: Record<string, string | undefined>): Config {
   }
   const storageAccountUrl = env.STORAGE_ACCOUNT_URL?.trim();
   const storageContainer = env.STORAGE_CONTAINER?.trim();
+  const voiceNames = [
+    "LIVEKIT_URL",
+    "LIVEKIT_API_KEY",
+    "LIVEKIT_API_SECRET",
+    "LIVEKIT_AGENT_NAME",
+  ];
+  let voice: VoiceConfig | undefined;
+  if (
+    voiceNames.some((name) => env[name]?.trim()) ||
+    env.LIVEKIT_AGENT_DEPLOYMENT?.trim()
+  ) {
+    const url = new URL(required("LIVEKIT_URL"));
+    if (
+      url.protocol !== "wss:" || url.username || url.password ||
+      url.pathname !== "/" || url.search || url.hash
+    ) {
+      throw new Error("LIVEKIT_URL must be a secure WebSocket origin");
+    }
+    const agentName = required("LIVEKIT_AGENT_NAME");
+    const deployment = env.LIVEKIT_AGENT_DEPLOYMENT?.trim() || "production";
+    if (
+      !/^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/.test(agentName) ||
+      !/^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/.test(deployment)
+    ) {
+      throw new Error("LiveKit agent and deployment names must be valid slugs");
+    }
+    voice = {
+      url: url.origin,
+      apiKey: required("LIVEKIT_API_KEY"),
+      apiSecret: required("LIVEKIT_API_SECRET"),
+      agentName,
+      deployment,
+    };
+  }
   if (
     storageMode === "azure" &&
     (!storageAccountUrl ||
@@ -100,6 +143,7 @@ export function readConfig(env: Record<string, string | undefined>): Config {
     host,
     port,
     authProbe: env.ENABLE_AUTH_PROBE === "true",
+    voice,
   };
 }
 

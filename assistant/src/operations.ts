@@ -9,7 +9,7 @@ import type { PatternReviewTransport } from "./assistance.ts";
 import type { ModelBudget, ModelCallId } from "./model-budget.ts";
 import { reviewPdf } from "./preparation.ts";
 import type { Projects, SourcePayload } from "./projects.ts";
-import type { SandboxConverter } from "./sandbox.ts";
+import type { PdfConverter } from "./pdf-converter.ts";
 import type { ObjectStore, StorageOptions } from "./storage.ts";
 
 export interface RegisteredArtifact {
@@ -40,7 +40,7 @@ export function registerSourceWrite(
   if (!fence.open) {
     throw new HttpError(409, "project_closed", "Source access is closed");
   }
-  if (fence.writes.length >= 1000) {
+  if (fence.writes.length >= 1001) {
     throw new HttpError(
       409,
       "source_operation_limit",
@@ -300,7 +300,7 @@ export class PdfImports {
   constructor(
     private readonly store: ObjectStore,
     private readonly projects: Projects,
-    private readonly converter: SandboxConverter | null,
+    private readonly converter: PdfConverter | null,
     private readonly review: {
       budget: ModelBudget | null;
       transport: PatternReviewTransport | null;

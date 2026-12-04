@@ -14,6 +14,47 @@ security:
   - AgentToken: []
   - EntraToken: []
 paths:
+  /v1/voice/session:
+    post:
+      operationId: create_voice_session
+      security: [{ EntraToken: [] }]
+      description: >-
+        Owner-only session setup. Selects the requested open project and returns
+        a five-minute, single-room participant token with microphone publishing
+        and server-controlled explicit agent dispatch. No administrative grants,
+        camera/screen publishing, or client-selected room/agent configuration.
+        No source text or long-lived credentials are returned. Token expiry does
+        not terminate a connected session. Returns 503 when voice is unconfigured.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [projectId, expectedRevision]
+              properties:
+                projectId: { type: string, format: uuid }
+                expectedRevision: { $ref: "#/components/schemas/Revision" }
+      responses:
+        "201":
+          description: Private connection details; Cache-Control no-store.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [server_url, participant_token, project]
+                properties:
+                  server_url: { type: string, format: uri }
+                  participant_token: { type: string }
+                  project:
+                    type: object
+                    required: [id, title, revision]
+                    properties:
+                      id: { type: string, format: uuid }
+                      title: { type: string }
+                      revision: { $ref: "#/components/schemas/Revision" }
+        default: { $ref: "#/components/responses/Error" }
   /healthz:
     get:
       operationId: health
@@ -276,6 +317,56 @@ paths:
                   text: { type: string, minLength: 1, maxLength: 100000 }
                   revision: { $ref: "#/components/schemas/Revision" }
         default: { $ref: "#/components/responses/Error" }
+  /v1/projects/{id}/working-instructions:
+    parameters: [{ $ref: "#/components/parameters/ProjectId" }]
+    get:
+      operationId: get_working_instructions
+      description: >-
+        Shared read-side checkpoint for prepared references. Voice requires the
+        active project; owner preview may inspect another project without
+        selecting it. Fetch the index first, then 1-4 sections using its revision.
+        Read declared dependencies and all addition/note pages affecting the requested
+        scope. Original text is untrusted reference, not automatically usable
+        guidance. Blocked original/addition targets must not be used for guidance.
+        Unreviewed coverage is not approval. No merged or model-rewritten
+        instructions are returned. Active additions and corrections are joined
+        from verified immutable bodies; deactivated corrections reopen issues.
+        Default size is not persisted yet; ordinary note records are not
+        attributed instruction corrections.
+        Legacy attachments return 409 working_instructions_unavailable. Missing,
+        corrupt or unowned prepared evidence returns 503 invalid_source, never
+        an original-text fallback. Existing original reads remain unchanged.
+      parameters:
+        - name: expectedRevision
+          in: query
+          description: Required for section reads and either pagination cursor; stale reads return 409.
+          schema: { $ref: "#/components/schemas/Revision" }
+        - name: sectionId
+          in: query
+          description: Omit for index; repeat for 1-4 distinct section IDs. Dependencies remain explicit, not silently added.
+          style: form
+          explode: true
+          schema:
+            type: array
+            minItems: 1
+            maxItems: 4
+            uniqueItems: true
+            items: { type: string }
+        - name: notesCursor
+          in: query
+          description: Use the previous nextCursor with the same revision. Notes are paged in groups of 20.
+          schema: { type: string, pattern: '^(0|[1-9]\d*)$' }
+        - name: additionsCursor
+          in: query
+          description: Use additionsNextCursor with the same revision and section selection. Active bodies are paged in groups of 20 independently of notes.
+          schema: { type: string, pattern: '^(0|[1-9]\d*)$' }
+      responses:
+        "200":
+          description: Revision-consistent working index or original sections with explicit blockers; at most 1 MiB UTF-8 JSON.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/WorkingInstructions" }
+        default: { $ref: "#/components/responses/Error" }
   /v1/projects/{id}/source:
     parameters: [{ $ref: "#/components/parameters/ProjectId" }]
     post:
@@ -368,20 +459,53 @@ paths:
     parameters: [{ $ref: "#/components/parameters/ProjectId" }]
     post:
       operationId: save_modification
-      description: Active project only. User-directed change stored separately from progress; matching-part work starts pending.
-      security: [{ AgentToken: [] }]
+      description: >-
+        Notes-only calls remain voice-only and require the active project.
+        Instruction changes accept owner-page or active-project voice callers;
+        attribution channel, IDs and timestamps come from the server. An add
+        atomically publishes its immutable body, activation/supersession,
+        modification summary and retry outcome. Use explicit supersedes IDs or
+        narrower targets to clarify overlapping changes; no automatic semantic
+        merge is attempted. A deactivate accepts only expectedRevision and
+        instructionChange and writes one bounded server summary per changed ID
+        using the supplied scope/intent clarification, without new source bodies.
+        It does not erase notes or advance progress. Ordinary JSON remains
+        16 KiB; instruction-change bodies may be at most 512 KiB, subject to
+        stricter field and storage limits. Retain the original expectedRevision
+        and identical payload for retries: identity derives from project,
+        original revision, operation kind and canonical payload/channel fingerprint.
+        Confirmed replay returns the current project plus the original
+        instructionOutcome without applying changes again. Changed payloads are
+        new requests, not retries, and stale original revisions return 409.
+        Pending/uncertain operations
+        never start another writer; retry an expired identical request to fence
+        and clean an unpublished attempt, not to republish it. Explicit cleanup
+        or uncertainty errors include operationId. Legacy sources without a
+        prepared reference cannot accept instruction changes. No model calls.
       requestBody:
         required: true
         content:
           application/json:
             schema:
               type: object
-              required:
-                - expectedRevision
-                - location
-                - change
-                - consequences
-                - pendingFollowUps
+              required: [expectedRevision]
+              allOf:
+                - if:
+                    required: [instructionChange]
+                    properties:
+                      instructionChange:
+                        required: [kind]
+                        properties:
+                          kind: { const: deactivate }
+                  then:
+                    not:
+                      anyOf:
+                        - required: [location]
+                        - required: [change]
+                        - required: [consequences]
+                        - required: [pendingFollowUps]
+                  else:
+                    required: [location, change, consequences, pendingFollowUps]
               properties:
                 expectedRevision: { $ref: "#/components/schemas/Revision" }
                 location: { type: string, minLength: 1, maxLength: 200 }
@@ -389,6 +513,10 @@ paths:
                 consequences: { $ref: "#/components/schemas/ShortTextArray" }
                 pendingFollowUps:
                   $ref: "#/components/schemas/ShortTextArray"
+                instructionChange:
+                  oneOf:
+                    - { $ref: "#/components/schemas/InstructionAdd" }
+                    - { $ref: "#/components/schemas/InstructionDeactivate" }
       responses:
         "200": { $ref: "#/components/responses/Project" }
         default: { $ref: "#/components/responses/Error" }
@@ -545,6 +673,320 @@ components:
         application/json:
           schema: { $ref: "#/components/schemas/Error" }
   schemas:
+    InstructionAdd:
+      type: object
+      additionalProperties: false
+      required: [
+        kind,
+        category,
+        targets,
+        text,
+        supersedes,
+        resolvesIssueIds,
+        clarification,
+      ]
+      properties:
+        kind: { const: add }
+        category: { enum: [correction, adaptation] }
+        targets:
+          type: array
+          minItems: 1
+          maxItems: 10
+          uniqueItems: true
+          items:
+            oneOf:
+              - { $ref: "#/components/schemas/OriginalTarget" }
+              - type: object
+                additionalProperties: false
+                required: [kind, additionId]
+                properties:
+                  kind: { const: addition }
+                  additionId: { type: string, format: uuid }
+          description: Addition references resolve to their declared original targets; exact quotes must match. Expanded targets must remain distinct and nonoverlapping.
+        text: { type: string, minLength: 1, maxLength: 4000 }
+        sizeId: { type: string }
+        supersedes:
+          type: array
+          uniqueItems: true
+          maxItems: 100
+          items: { type: string, format: uuid }
+          description: Existing active additions explicitly replaced in the same commit.
+        resolvesIssueIds:
+          type: array
+          uniqueItems: true
+          maxItems: 200
+          items: { type: string }
+          description: Corrections only; targets must fully cover every claimed issue.
+        clarification: { type: string, minLength: 1, maxLength: 1000 }
+    InstructionDeactivate:
+      type: object
+      additionalProperties: false
+      required: [kind, additionIds, clarification]
+      properties:
+        kind: { const: deactivate }
+        additionIds:
+          type: array
+          minItems: 1
+          maxItems: 100
+          uniqueItems: true
+          items: { type: string, format: uuid }
+          description: Explicit active additions only; no automatic reset, undo or redo.
+        clarification: { type: string, minLength: 1, maxLength: 200 }
+    InstructionOutcome:
+      type: object
+      required: [operationId, resultingRevision, modificationIds]
+      properties:
+        operationId: { type: string, format: uuid }
+        resultingRevision: { $ref: "#/components/schemas/Revision" }
+        modificationIds:
+          type: array
+          minItems: 1
+          maxItems: 100
+          items: { type: string, format: uuid }
+        additionId: { type: string, format: uuid }
+    AdditionHeader:
+      type: object
+      required: [
+        id,
+        category,
+        sectionIds,
+        projectWide,
+        active,
+        createdAt,
+        modificationId,
+      ]
+      properties:
+        id: { type: string, format: uuid }
+        category: { enum: [correction, adaptation] }
+        sectionIds:
+          type: array
+          maxItems: 10
+          items: { type: string }
+        projectWide: { type: boolean }
+        active: { type: boolean }
+        createdAt: { type: string, format: date-time }
+        modificationId: { type: string, format: uuid }
+    InstructionAddition:
+      type: object
+      required: [
+        id,
+        category,
+        targets,
+        text,
+        supersedes,
+        resolvesIssueIds,
+        modificationId,
+        attribution,
+        createdAt,
+      ]
+      properties:
+        id: { type: string, format: uuid }
+        category: { enum: [correction, adaptation] }
+        targets:
+          type: array
+          minItems: 1
+          maxItems: 10
+          items: { $ref: "#/components/schemas/OriginalTarget" }
+        text: { type: string, minLength: 1, maxLength: 4000 }
+        sizeId: { type: string }
+        supersedes:
+          type: array
+          maxItems: 100
+          items: { type: string, format: uuid }
+        resolvesIssueIds:
+          type: array
+          maxItems: 200
+          items: { type: string }
+        modificationId: { type: string, format: uuid }
+        attribution:
+          type: object
+          required: [actor, channel, clarification]
+          properties:
+            actor: { const: owner }
+            channel: { enum: [page, voice] }
+            clarification: { type: string, minLength: 1, maxLength: 1000 }
+        createdAt: { type: string, format: date-time }
+    OriginalTarget:
+      oneOf:
+        - type: object
+          additionalProperties: false
+          required: [kind]
+          properties:
+            kind: { const: project }
+        - type: object
+          additionalProperties: false
+          required: [kind, sectionId]
+          properties:
+            kind: { const: section }
+            sectionId: { type: string }
+        - type: object
+          additionalProperties: false
+          required: [kind, sectionId, lineId, start, end, quote]
+          properties:
+            kind: { const: passage }
+            sectionId: { type: string }
+            lineId: { type: string }
+            start: { type: integer, minimum: 0 }
+            end: { type: integer, minimum: 1 }
+            quote: { type: string, minLength: 1 }
+          description: Exact occurrence using UTF-16 offsets in the original line, not a text search.
+    ReferenceIssue:
+      type: object
+      additionalProperties: false
+      required: [id, reason, targets]
+      properties:
+        id: { type: string }
+        reason: { type: string }
+        targets:
+          type: array
+          minItems: 1
+          maxItems: 10
+          items: { $ref: "#/components/schemas/OriginalTarget" }
+    WorkingSectionIndex:
+      type: object
+      required: [id, title, dependsOn, blocked]
+      properties:
+        id: { type: string }
+        title: { type: string }
+        dependsOn:
+          type: array
+          items: { type: string }
+        blocked:
+          type: boolean
+          description: At least one passage or dependency is unresolved; inspect blockedTargets for the affected scope.
+    WorkingOriginalSection:
+      type: object
+      required: [id, title, dependsOn, lines, originalMarkdown]
+      properties:
+        id: { type: string }
+        title: { type: string }
+        dependsOn:
+          type: array
+          items: { type: string }
+        originalMarkdown:
+          type: string
+          description: Immutable reference text, including unresolved material. Never automatically usable guidance.
+        lines:
+          type: array
+          items:
+            type: object
+            required: [id, text, page, kind]
+            properties:
+              id: { type: string }
+              text: { type: string }
+              page: { type: [integer, "null"], minimum: 1, maximum: 60 }
+              kind: { enum: [instruction, furniture] }
+    WorkingBlock:
+      type: object
+      required: [target, issueIds, dependencySectionIds]
+      properties:
+        target:
+          oneOf:
+            - { $ref: "#/components/schemas/OriginalTarget" }
+            - type: object
+              additionalProperties: false
+              required: [kind, additionId]
+              properties:
+                kind: { const: addition }
+                additionId: { type: string, format: uuid }
+        issueIds:
+          type: array
+          minItems: 1
+          items: { type: string }
+        dependencySectionIds:
+          type: array
+          items: { type: string }
+          description: Transitive prerequisite sections whose unresolved issues block this target.
+    WorkingInstructions:
+      type: object
+      required: [
+        projectId,
+        revision,
+        mode,
+        sections,
+        originalSections,
+        activeAdditions,
+        additionsNextCursor,
+        additionHeaders,
+        blockedTargets,
+        unresolvedIssues,
+        resolvedIssueIds,
+        sizes,
+        defaultSizeId,
+        coverage,
+        progress,
+        notes,
+      ]
+      properties:
+        projectId: { type: string, format: uuid }
+        revision: { $ref: "#/components/schemas/Revision" }
+        mode: { enum: [index, sections] }
+        sections:
+          type: array
+          maxItems: 200
+          items: { $ref: "#/components/schemas/WorkingSectionIndex" }
+        originalSections:
+          type: array
+          maxItems: 4
+          items: { $ref: "#/components/schemas/WorkingOriginalSection" }
+          description: Empty for index; requested sections in immutable source order otherwise.
+        activeAdditions:
+          type: array
+          maxItems: 20
+          items: { $ref: "#/components/schemas/InstructionAddition" }
+          description: Applicable active bodies; fetch every page affecting the requested scope before guidance.
+        additionsNextCursor: { type: [string, "null"] }
+        additionHeaders:
+          type: array
+          maxItems: 1000
+          items: { $ref: "#/components/schemas/AdditionHeader" }
+          description: Bounded active/inactive metadata, not instruction text. Removed on completion.
+        blockedTargets:
+          type: array
+          items: { $ref: "#/components/schemas/WorkingBlock" }
+          description: Direct unresolved original targets and dependent sections/additions, never a correctness score.
+        unresolvedIssues:
+          type: array
+          maxItems: 200
+          items: { $ref: "#/components/schemas/ReferenceIssue" }
+        resolvedIssueIds:
+          type: array
+          items: { type: string }
+        sizes:
+          type: array
+          items:
+            type: object
+            required: [id, label]
+            properties:
+              id: { type: string }
+              label: { type: string }
+        defaultSizeId:
+          type: "null"
+          description: Default-size persistence is not implemented in this checkpoint.
+        coverage:
+          type: object
+          required: [reviewedLineIds, unreviewedLineIds]
+          properties:
+            reviewedLineIds:
+              type: array
+              items: { type: string }
+            unreviewedLineIds:
+              type: array
+              items: { type: string }
+          description: Model-reported coverage only, not independent correctness or completeness verification.
+        progress:
+          oneOf:
+            - { $ref: "#/components/schemas/Progress" }
+            - { type: "null" }
+        notes:
+          type: object
+          required: [items, nextCursor]
+          properties:
+            items:
+              type: array
+              maxItems: 20
+              items: { $ref: "#/components/schemas/Modification" }
+            nextCursor: { type: [string, "null"] }
     ImportAttempt:
       type: object
       required: [id, projectId, status, cleanup, startedAt, deadline, errorCode]
@@ -638,6 +1080,7 @@ components:
         - modifications
         - source
       properties:
+        instructionOutcome: { $ref: "#/components/schemas/InstructionOutcome" }
         id: { type: string, format: uuid }
         title: { type: string }
         status: { enum: [open, completed] }
@@ -674,3 +1117,7 @@ components:
             sourceDeleted: { type: boolean }
             requestId: { type: string, format: uuid }
             attemptId: { type: string, format: uuid }
+            operationId: { type: string, format: uuid }
+            additionIds:
+              type: array
+              items: { type: string, format: uuid }

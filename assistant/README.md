@@ -1,8 +1,9 @@
 # Personal pattern and recipe assistant
 
-Deno HTTP backend for the existing LiveKit Agent Builder Live preview. Private
-Azure Blob Storage holds Markdown project records and source snapshots. The
-Entra-authenticated source page is at `/manage/`; it is not a voice client.
+Deno HTTP backend and signed-in project/voice page at `/manage/`. Private Azure
+Blob Storage holds Markdown project records and source snapshots. The new
+[Python SDK agent](../voice-agent/README.md) replaces manual Builder tool setup;
+its local implementation is tested, but production cutover is not yet verified.
 
 **Implemented:** project creation/selection/listing, explicit progress and
 corrections, separate modifications and pending follow-ups, text-only PDFs,
@@ -16,9 +17,10 @@ Copy `.env.example` to `.env` inside `assistant/` for local configuration. In
 Azure, set the same names as Container App environment variables, using secret
 references for bearer tokens. Do not send secrets in chat or commit `.env`.
 
-For the [Bicep deployment](#azure-deployment-with-bicep), supply only the Entra
-IDs, image tag, and service token. Bicep wires up storage, managed identity, and
-the remaining Azure configuration; no production `.env` file is needed.
+For the document service's [Bicep deployment](#azure-deployment-with-bicep),
+supply the Entra IDs, image tag, and service token. Bicep wires up storage,
+managed identity, and the remaining Azure configuration; no production `.env`
+file is needed. The additional integrated-voice settings are described below.
 
 | Variable                       | What you supply / where to find it                                                                                                                                                                                     |
 | ------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -34,9 +36,26 @@ the remaining Azure configuration; no production `.env` file is needed.
 | `ENABLE_AUTH_PROBE`            | Temporarily `true` for the synthetic Builder connection proof, then `false`.                                                                                                                                           |
 | `ASSISTANT_API_TOKEN_PREVIOUS` | Optional old token only during a short rotation overlap; remove after LiveKit is updated.                                                                                                                              |
 
-No LiveKit URL/API key is needed by this service: Builder calls it, not the
-reverse. There is deliberately nowhere to add Ravelry credentials until read
-access is verified. Use your own synthetic PDF or a public recipe URL first.
+For integrated voice, supply all of `LIVEKIT_URL` (a `wss://` origin),
+`LIVEKIT_API_KEY`, `LIVEKIT_API_SECRET`, and `LIVEKIT_AGENT_NAME` to the backend.
+`LIVEKIT_AGENT_DEPLOYMENT` defaults to `production`; use `local` with a local
+worker registered under that deployment. These credentials stay server-side.
+Without them, the page explicitly disables voice while source management works.
+The service Bicep template accepts these optional settings and stores both
+LiveKit credentials as Container App secrets. Leaving the group omitted keeps
+voice disabled; a partial group is rejected rather than silently ignored.
+Actual credential provisioning and production enablement remain cutover steps.
+
+The owner-only `POST /v1/voice/session` endpoint selects the displayed project and
+issues a five-minute, microphone-only room token with explicit agent dispatch.
+The browser never receives the backend service token or LiveKit API credentials.
+The page's connection policy permits the configured origin and, for LiveKit
+Cloud origins, that provider's HTTPS/WebSocket subdomains for regional failover.
+This intentionally trusts more destinations than an exact project-host policy;
+it does not grant room access. Custom hosts retain exact-origin policies.
+
+There is deliberately nowhere to add Ravelry credentials until read access is
+verified. Use your own synthetic PDF or a public recipe URL first.
 
 ## Authentication and the existing vault
 
@@ -45,10 +64,11 @@ registry publication uses Entra authentication, the running app uses managed
 identity for image pulls and Blob Storage, and the management page uses Entra
 user access tokens. Registry passwords and storage account keys remain disabled.
 
-The exception is **Builder -> backend**: `ASSISTANT_API_TOKEN` is a random,
-long-lived service bearer secret, not a personal access token. Keeping Builder
-means retaining this secret; vaulting it protects storage, not authentication.
-It authenticates the agent, not the person speaking.
+The exception is **voice agent -> backend**: `ASSISTANT_API_TOKEN` is a random,
+long-lived service bearer secret, not a personal access token. The SDK agent
+retains this service credential; vaulting it protects storage, not authentication.
+It authenticates the agent, not the person speaking. The integrated browser
+connection separately requires the existing Entra owner sign-in.
 
 Use the repository's existing Swamp vault named **`default`**, defined under
 `vaults/local_encryption/`, as its local store. This is **not Azure Key Vault**.
@@ -212,6 +232,26 @@ The selected subscription supplies `entraTenantId`; `entraScope` defaults to
 `access_as_user`. No account names, container names, or managed identity IDs
 need to be copied by hand.
 
+#### Optional integrated voice
+
+Uncomment the full LiveKit group in `infra/service.local.bicepparam`:
+
+- `livekitUrl`: the project's secure WebSocket origin.
+- `livekitAgentName`: `recipe-assistant-sdk`, matching the deployed Python worker.
+- `livekitApiKey` and `livekitApiSecret`: read from the deployment process's
+  `LIVEKIT_API_KEY` and `LIVEKIT_API_SECRET` environment values, not literals.
+- `livekitAgentDeployment`: normally `production`; it must match the worker.
+
+Retrieve both LiveKit credentials from the existing vault using the same guarded
+handoff pattern as the service token below. Require all three retrievals to
+succeed before a voice-enabled deployment, and unset all three values afterward.
+For LiveKit values, validate nonempty, non-whitespace strings; the 32-character
+minimum below is specific to the service token, not the LiveKit API key.
+The bearer-token-only command below is sufficient only when voice is disabled.
+Do not print secrets, use shell tracing, or save compiled parameter JSON with
+real values. The template uses `secretRef` bindings for both LiveKit credentials;
+neither appears in deployment outputs.
+
 Store the token in the [existing vault](#authentication-and-the-existing-vault)
 first. Load it without displaying it, and deploy only if retrieval succeeds. Run
 with shell tracing (`set -x`) **off**; tracing would expose assignments.
@@ -342,9 +382,65 @@ The first offline foundation slice of
 [`layout_aware_patterns.md`](../specs/layout-aware-patterns/layout_aware_patterns.md)
 is implemented: runtime-validated immutable reference/line/size/coverage
 contracts, attributed additive records, explicit supersession/deactivation and
-scoped size resolution. These contracts are not yet exposed as
-working-instruction APIs or preview controls. Document review coverage is not a
-correctness guarantee.
+scoped size resolution. A read-side checkpoint now exposes
+`GET /v1/projects/{id}/working-instructions` for prepared references: fetch the
+section index, then repeat `sectionId` for 1-4 sections with `expectedRevision`.
+The view preserves original text and exact passage targets, identifies unresolved
+issues and transitively blocked dependencies, and returns explicit coverage.
+Original text remains reference material, not automatically usable guidance.
+The shared projection now reads persisted corrections/adaptations and reopens
+issues when corrections are deactivated. Default-size persistence is still
+pending, so `defaultSizeId` remains null. Existing modification notes are not
+silently promoted to attributed corrections.
+
+`save_modification` accepts an optional `instructionChange` for prepared
+references. An `add` supplies category, exact original targets (or existing
+addition IDs resolving to original scope), text, optional source size,
+`supersedes`, `resolvesIssueIds` and owner `clarification`, alongside the existing
+modification-summary fields. IDs, timestamp and page/voice attribution come from
+the server. Overlapping changes require explicit supersession or narrower
+targets; this checkpoint does not infer noncontradictory coexistence from prose.
+A `deactivate` request supplies only `expectedRevision` and
+`instructionChange: { kind: "deactivate", additionIds, clarification }`; omit the
+separate note/follow-up fields. It saves bounded server summaries per changed ID,
+not new source bodies, and never changes reported progress or unrelated notes.
+Both instruction operations accept the owner page caller; voice still requires
+active selection. Notes-only calls retain their voice-only behavior.
+
+Immutable addition bodies use the same registered placeholder/exact-ETag write
+fence as imports, with root activation, summaries and confirmed retry outcome
+published together. Root headers contain only IDs, category/scope/activity and
+timestamps, not instruction text. Original evidence is unchanged. Keep the
+original revision and identical payload for retries: project, revision, operation
+kind and canonical payload/channel fingerprint identify the attempt. Confirmed
+replay returns `instructionOutcome` without applying it again; a changed payload
+is a new request subject to revision checks. Pending/uncertain retries never
+start another writer. After expiry, the identical request can fence and clean an
+unpublished attempt, but cannot republish it. Completion/deletion closes writes,
+removes addition bodies and headers, and retains only notes and content-free
+recovery metadata; incomplete cleanup remains explicit.
+
+Limits include 1,000 addition records, 100 active size overrides, 64 MiB of
+registered addition data and a 26 MiB root budget with 4 KiB reserved per active
+addition for deactivation. All root-growing writes respect that reserve.
+Instruction-change JSON allows up to 512 KiB, with smaller field limits; ordinary
+JSON remains 16 KiB. No model or preparation admission is used for these writes.
+
+Voice reads require active selection, rechecked before returning; owner preview
+may inspect another project without switching voice. Prepared reference reads
+verify registered ownership, byte count, hashes, source identity and revision,
+and fail explicitly on missing/corrupt evidence. Legacy attachments without a
+prepared reference return `409 working_instructions_unavailable`; the original
+read API remains unchanged. Notes use groups of 20 and a revision-pinned
+`notesCursor`. Applicable active bodies are independently paged in groups of 20
+using `additionsCursor`/`additionsNextCursor`, retaining the same revision and
+section selection. Fetch all relevant pages before giving guidance.
+`additionHeaders` exposes bounded active/inactive metadata. Responses exceeding
+1 MiB of UTF-8 JSON are rejected, not truncated; missing/corrupt addition data is
+an error, never permission to omit a saved change. Browser preview controls and
+the Builder cutover remain pending until default/size context and the remaining
+shared contracts are implemented. Document review
+coverage is not a correctness guarantee.
 
 An [offline converter slice](converter/README.md) now delegates generic Markdown
 extraction to pinned PyMuPDF4LLM in heuristic mode, with PyMuPDF raw line/link
@@ -369,7 +465,7 @@ deleted and absence verified. Blob transfer, private registry access,
 independent cleanup and production timing remain unverified; no PDF was uploaded
 or production service changed.
 
-The next offline slice adds `src/pdf-handoff.ts`, a private-IP/verified-TLS
+The offline handoff slice adds `src/pdf-handoff.ts`, a private-IP/verified-TLS
 Python wrapper, strict bounded USTAR evidence reads and an independent
 metadata-only reaper. Each attempt gets its own temporary container and two
 short-lived user-delegation SAS capabilities: input read and result create.
@@ -384,6 +480,26 @@ Deno `pdf-cleanup` image target avoids browser bundling and rejects unsafe
 startup settings. The cleanup job defaults to manual, not a running schedule.
 Azure handoff, least-privilege enforcement, external cleanup alerts and the
 unchanged 105-second end-to-end budget remain release gates.
+
+`src/aci-pdf.ts` now connects an injected ACI lifecycle to the shared PDF import
+service through `src/pdf-converter.ts`. It records ownership before remote I/O,
+requires verified ACI-specific policy/runtime observations, and withholds results
+until Blob retirement and settled container-group deletion are confirmed.
+Uncertain cleanup retains admission for explicit recovery. The 105-second parent
+budget reserves 40 seconds for remote cleanup and 10 for publication/review,
+leaving at most 55 seconds for acquisition, conversion and result validation.
+Offline tests cover authenticated multipart upload, publication/replay,
+cancellation and uncertain provider operations. `src/aci-pdf-azure.ts` adds an
+authenticated, bounded ARM transport with scoped operation polling and owned
+resource inspection/deletion. It requires an explicit isolation-evidence
+provider; there are no affirmative policy defaults or production startup
+enablement. Simulated ARM responses also exercise the complete controller
+path. These tests do not establish Azure isolation or cold-start feasibility.
+`src/aci-pdf-policy.ts` now supplies the read-only infrastructure preflight:
+six pinned ARM reads check the subnet/NSG, Blob endpoint/account/retention, and
+scheduled cleanup job before consulting a required independent runtime-evidence
+provider. Drift or missing evidence blocks source transfer; configuration alone
+never produces affirmative isolation flags. Production remains disabled.
 
 The Deno-side `src/sandbox.ts` controller now provides an injected lifecycle
 boundary without adding state to the Python worker. It conditionally admits one
@@ -499,7 +615,7 @@ cannot safely read schema-2 records either.
 until the sandbox converter and all production PDF call sites can switch
 together. The injected PDF service path is a partial Phase 3 checkpoint, not a
 production cutover. Wiring every legacy/copy/HTML preparation path into the same
-admission protocol, receipt pruning, working-instruction/addition APIs, the live
+admission protocol, receipt pruning, default-size/copy APIs, the live
 sandbox/model clients, and browser preview remain later work. No new cloud
 resources, model calls, private samples, or deployments are part of this slice.
 All licensing, isolation, performance, accuracy and cost release gates remain
@@ -533,6 +649,10 @@ The browser bundle is generated in ignored `dist/`. Rebuild after editing
 support. Static assets contain no secret or source data.
 
 ## LiveKit Agent Builder: exactly what to add
+
+These are legacy setup instructions retained until the SDK cutover is verified.
+For new development, follow the [SDK agent guide](../voice-agent/README.md) and
+[migration plan](../specs/livekit-sdk-migration/plan.md).
 
 Use the existing agent's **open-ended conversation** mode and logged-in **Live
 preview**, not a public embed, share link, telephony endpoint, or

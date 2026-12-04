@@ -1,7 +1,7 @@
 # Layout-Aware Pattern Working Instructions
 
 * **Author:** @scooley
-* **Status:** Phase 1 foundations, offline Phase 2 converter/review and partial Phase 3 injected PDF service publication/recovery implemented; live integrations and release checks pending
+* **Status:** Phase 1 foundations, offline Phase 2 converter/review, partial Phase 3 injected PDF service publication/recovery and persisted instruction additions/shared reads implemented; default-size/copy APIs, live integrations and release checks pending
 * **Date:** 2026-11-24
 * **Hosting update (UTC):** 2026-11-28; ACI with NAT-free Blob handoff selected as the target; revised runtime contract and Azure verification pending
 * **Predecessor:** [Concept brief](./concepts_brief.md)
@@ -62,13 +62,23 @@ cleanup fences late writes and preserves published evidence. A service admission
 record spans conversion/review/publication, all sharing one parent deadline.
 Selected-project page images and explicit review summaries are exposed through
 the injected API. Legacy PDF attachments remain unchanged until the all-call-site
-cutover. Size interpretation, HTML preparation, working-instruction/addition APIs
-and browser preview remain pending. Fake-transport
+cutover. A shared read-side checkpoint now provides authenticated, hash-verified
+working indexes and revision-pinned 1-4-section reads, explicit unresolved and
+transitive dependency blockers, coverage and paged modification notes. The shared
+projection now joins persisted immutable additions and correction
+resolution/deactivation; addition activation, supersession, modification summaries
+and retry outcomes publish atomically under the root ETag. Default-size context
+is not persisted yet. Legacy
+attachments without prepared references return explicit unavailability; corrupt
+prepared evidence never falls back to original text. Original-read APIs are
+unchanged. Default-size/copy APIs, size interpretation, HTML preparation,
+the final voice cutover and browser preview remain pending. Fake-transport
 coverage is not Azure isolation proof. Official SDK 1.0.0-beta.1 passes offline
 Deno imports/types but lacks safe bounded/cancellable file reads and complete
 isolation observations for that previous Sandbox candidate; its live adapter
 remains blocked. These SDK gaps do not establish ACI limitations. Managed worker/model
-integration and the final working-instruction view are not implemented. See the
+integration and the complete size-aware voice/preview cutover are not implemented.
+See the
 [converter status and unresolved gates](../../assistant/converter/README.md).
 No deployment, paid test, license purchase, or sample transmission is authorized.
 
@@ -724,7 +734,79 @@ Python unittest with locked dependencies and bytecode disabled, assistant
 check/fmt/lint and targeted tests. Real Azure is not required for this checkpoint;
 unsupported SDK/platform claims remain explicit integration gates.
 
+**ACI lifecycle checkpoint:** `assistant/src/aci-pdf.ts` now supplies an injected
+ACI-specific controller through the shared `PdfConverter` interface. Ownership
+and exact account/network/image scope are persisted before remote side effects;
+policy/runtime observations fail closed, and unsettled provider operations or
+Blob retirement retain admission rather than permit publication. Recovery rejects
+a changed profile. The 105-second parent reserves 40 seconds for remote cleanup
+(including the 30-second Blob retirement observation) and 10 for service
+publication/review, leaving at most 55 seconds for work. Synthetic tests exercise
+authenticated upload, shared publication/replay, cancellation and uncertain
+creation/deletion. `assistant/src/aci-pdf-azure.ts` now implements authenticated,
+bounded ARM requests, strict resource inspection, durable scoped operation
+polling and ownership-checked deletion. Simulated ARM responses exercise the
+complete controller path. An explicit external isolation-evidence provider is
+required; affirmative policy defaults and private-registry authentication are
+not supplied. Lost responses without a persisted operation pointer remain
+unsettled even if resource reads return 404. No production startup enablement or
+deployment is included; live isolation, authorization, registry, handoff and
+timing remain release gates.
+
+**Infrastructure preflight checkpoint:** `assistant/src/aci-pdf-policy.ts` reads
+six pinned ARM resources before source transfer and checks succeeded
+subnet/NSG/private-endpoint configuration, scratch account security/retention
+settings and the digest-pinned, separately identified scheduled cleanup job.
+It shares bounded ARM I/O with the worker transport and performs no writes or
+automatic repairs. A required runtime-evidence callback still supplies
+independently verified isolation/TLS/image/cleanup observations; configuration
+checks never synthesize affirmative flags. Synthetic drift and cancellation
+tests include the converter admission path, proving a rejected preflight cannot
+write PDF bytes, mint SAS or create a worker. Actual network enforcement,
+cleanup executions/RBAC, registry access and startup feasibility remain
+unverified; no production enablement is included.
+
 ### Phase 3: Atomic project operations and external API
+
+**Read-side checkpoint (2026-12-03):** `working-instructions.ts` derives section
+metadata, unchanged original text, unresolved original/addition targets,
+transitively blocked dependencies, active additions and resolved issue IDs for
+PDF and web references. Offline tests cover correction deactivation reopening
+issues without changing evidence. `Projects.workingInstructions` and the shared
+GET route expose prepared references with registered-artifact integrity and
+source-identity checks, revision-pinned section/notes reads, a 20-note page and a
+1 MiB UTF-8 response limit. Voice selection and source-fence/revision rechecks
+guard returns; owner preview need not change voice selection.
+
+**Persisted-addition checkpoint (2026-12-03):** `instruction-changes.ts` validates
+supplied add/deactivate requests and derives retry identity from project,
+original expected revision, operation kind and canonical payload/channel.
+`save_modification` now publishes verified immutable addition bodies with
+content-free root headers, explicit supersession, note summaries and confirmed
+outcomes in one root commit. Overlapping targets require supersession or narrower
+scope; the checkpoint does not infer harmless coexistence from prose. Owner-page
+instruction writes do not switch voice selection; notes-only calls stay
+voice-only. The server supplies IDs/time/attribution. Deactivation changes root
+statuses, saves bounded per-ID scope/intent summaries, and reopens issues derived
+from active corrections without changing notes/progress or reference evidence.
+It accepts only expected revision and the instruction-change payload, not
+separate note/follow-up fields.
+
+Addition bodies use registered placeholder/exact-ETag content writes and the
+existing completion/deletion sealing protocol. Closed roots drop addition
+headers. All root-growing writes reserve 4 KiB per active record within the
+26 MiB limit; deactivation requires no new source body. Tests exercise full
+UTF-8 response/body bounds, root capacity, lost replies, concurrent retries,
+expired pending attempts, stale writes and late placeholder/content writes.
+Confirmed retries never repeat a body or reactivate a deactivated correction.
+Working reads verify stored additions and paginate active bodies separately in
+groups of 20; missing/corrupt bodies or headers fail explicitly.
+
+Default size remains null. These checkpoints do not implement default-size/copy
+APIs, HTML preparation, UI controls or the Builder cutover. Existing original
+reads remain unchanged. Receipt pruning and final release gates remain pending.
+The full Phase 3 requirements below
+remain the implementation target, not a claim that the phase is complete.
 
 **Modify `assistant/src/projects.ts` and `assistant/src/operations.ts`.**
 Complete source-based creation, retry reconciliation and cleanup protocol.

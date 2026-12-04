@@ -23,3 +23,8 @@ assistant/infra/*.local.bicepparam
 assistant/infra/*.json
 assistant/converter/.venv/
 assistant/converter/__pycache__/
+voice-agent/.env*
+!voice-agent/.env.example
+voice-agent/.venv/
+voice-agent/__pycache__/
+voice-agent/tests/__pycache__/

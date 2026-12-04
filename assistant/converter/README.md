@@ -18,7 +18,8 @@ requires short-lived exact-blob tokens, HTTPS-only access with certificate and
 hostname verification, externally enforced no-internet access, bounded evidence,
 late-write protection, and independent cleanup targeting five minutes after
 expiry. Blob handoff helpers, a worker wrapper and a metadata-only cleanup job
-are implemented but not deployed or connected to an ACI adapter. NAT-free
+are implemented and connected to an injected ACI lifecycle controller. An ARM
+transport is implemented but not enabled or deployed. NAT-free
 supportability and the Blob/private-registry path still need verification; the
 existing Sandbox contract below is not a drop-in ACI contract.
 
@@ -123,8 +124,113 @@ job's one-minute schedule requires explicit opt-in after synthetic checks.
 Actual Azure permissions, SAS replay/expiry/late writes, controller-loss cleanup
 and external overdue/failure alerts remain unverified. No private PDF was
 uploaded. The 30-second retirement window also needs to fit the unchanged
-105-second parent deadline; the old ten-second cleanup reserve is not sufficient
-proof.
+105-second parent deadline; the old ten-second cleanup reserve is not sufficient.
+
+### Injected ACI lifecycle
+
+`../src/aci-pdf.ts` implements the ACI-specific lifecycle behind the shared
+`PdfConverter` interface. It does not manufacture Sandbox inspection fields.
+Policy verification precedes source transfer; resource inspection checks the
+pinned image, delegated subnet, private endpoint, bounded CPU/memory, restart
+policy and absence of identities, ports, volumes and diagnostics. Durable
+receipts contain ownership, source hash/size, account/network/image scope,
+deadlines and operation identifiers, never PDF bytes or Blob credentials.
+Recovery refuses a changed profile rather than declaring the old account clean.
+Retain the original profile when recovering an unfinished attempt.
+
+Within the unchanged 105-second request, at most 55 seconds are available for
+work, followed by 40 seconds reserved for remote cleanup and 10 for service
+publication/review. Cleanup ignores caller cancellation, retires Blob access,
+reconciles provider operations, deletes the owned group, waits out Blob
+retirement and confirms absence before releasing admission or returning evidence.
+A resource 404 alone cannot settle an outstanding creation. Uncertain cleanup
+keeps admission and its recovery pointers; recovery cannot interrupt unexpired
+work. The independent reaper still cannot publish or release service admission.
+
+Synthetic tests cover the lifecycle and the shared authenticated
+upload/working-read path. No production startup flag or deployment is supplied.
+Verified Azure observations, least-privilege authorization, synthetic live
+handoff and startup timing remain required before enablement.
+
+### Azure ARM transport
+
+`../src/aci-pdf-azure.ts` implements the authenticated ARM portion of
+`AciPdfTransport`, using the existing Azure credential interface and pinned
+Container Instances API version `2025-09-01`. Requests have a ten-second ceiling
+within the caller's existing deadline, a 256 KiB response bound, redirect denial,
+and content-free errors. There is no automatic PUT/DELETE retry. Creation
+refuses an observed existing group; shared durable admission and never-reused
+attempt IDs remain necessary because an absence preflight is not a conditional
+create guarantee.
+
+Only the selected group's resource path and same-subscription, same-region
+Container Instances operation paths are request targets. Polling headers are
+validated before persistence: only the fixed ARM origin and supported API
+version are accepted, with no arbitrary query, credentials or fragments.
+`Azure-AsyncOperation` takes precedence over `Location`; receipts retain its
+polling mode and path, not the full URL. Synchronous completion has explicit
+content-free markers. Retry-After is respected without extending the parent
+deadline. Operation failures remain failures even though terminal status can
+settle cleanup reconciliation.
+
+Inspection rejects unexpected identities, containers, commands, environment,
+probes, mounts, ports, diagnostics and resource/network settings. The Blob
+configuration is sent only in `secureValue`; no logs or exec endpoint is called.
+Deletion first verifies owned resource metadata. A missing resource, a missing
+operation pointer, or an operation endpoint 404 never proves an unknown
+creation/deletion settled. A lost response before an operation pointer was
+saved can therefore require additional provider evidence; repeated absence
+checks or the independent reaper cannot automatically clear admission.
+
+The transport requires a separately supplied policy verifier. It does not infer
+effective network denial, non-root image behavior, TLS/SAS authorization or a
+running independent reaper from ARM configuration alone. Private-registry
+authentication is not supported yet; inspection rejects registry credentials
+rather than quietly introducing worker identity. Unsupported ARM polling URL
+shapes fail closed and need verified platform evidence before being added.
+Tests use simulated ARM responses, including an integrated conversion through
+the durable controller. No Azure resource or private PDF is used.
+
+Reference contracts:
+[ACI create/update](https://learn.microsoft.com/en-us/rest/api/container-instances/container-groups/create-or-update?view=rest-container-instances-2025-09-01),
+[ACI delete](https://learn.microsoft.com/en-us/rest/api/container-instances/container-groups/delete?view=rest-container-instances-2025-09-01),
+and [ARM asynchronous operations](https://learn.microsoft.com/en-us/azure/azure-resource-manager/management/async-operations).
+
+### Read-only infrastructure preflight
+
+`../src/aci-pdf-policy.ts` adds `AzureAciPdfPolicyVerifier` for the transport's
+`verifyPolicy` callback. Its pinned infrastructure scope identifies the worker
+NSG, Blob private endpoint and separate endpoint subnet, scratch account, and
+cleanup job/image/environment/identity. Before each source transfer it reads six
+fixed ARM resources in parallel, using the same bounded HTTP helper as the worker
+transport (`../src/pdf-arm.ts`); it never follows resource IDs or URLs from a
+response. There is no positive-result cache, infrastructure write or automatic
+repair.
+
+The preflight requires a succeeded subnet with default outbound disabled, no
+NAT/route/service endpoint bypass, the exact associated NSG and ACI delegation.
+It matches the five account-specific rules from `pdf-scratch.bicep`, including
+explicit DNS/IMDS denials and a single private Blob TCP/443 allow. The approved
+private endpoint must bind the pinned Blob account and IP on the separate
+endpoint subnet. Shared keys/public Blob access, weak TLS, Blob versioning,
+retention, change feed and restore must remain disabled as appropriate.
+
+The cleanup job must have the pinned digest, environment and user-assigned
+identity/client ID, the metadata-only entrypoint and exact target settings,
+and the opt-in every-minute schedule rather than the template's manual default.
+A mismatched job, additional container or changed command/environment fails
+closed. This checks configured cleanup, not its execution history or effective
+RBAC.
+
+Only after these configuration checks does the verifier call its required
+`runtimeEvidence` provider and validate that provider's independent observations.
+It does not set network, TLS, non-root or cleanup policy flags to true itself.
+Effective NSG behavior, actual endpoint connectivity, image isolation,
+SAS permissions/expiry, successful controller-loss cleanup, least-privilege
+permissions and startup timing remain live verification gates. Configuration
+reads are not atomic and do not prevent subsequent drift; they are not a
+runtime isolation guarantee. No runtime-evidence provider or production
+enablement is supplied by this checkpoint.
 
 ## Evidence contract
 

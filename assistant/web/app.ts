@@ -5,6 +5,11 @@ import {
   PublicClientApplication,
 } from "@azure/msal-browser";
 import type { PublicProject } from "../src/projects.ts";
+import {
+  BrowserVoiceTransport,
+  parseVoiceSession,
+  VoiceConnection,
+} from "./voice.ts";
 
 function element<T extends HTMLElement>(id: string, type: { new (): T }): T {
   const found = document.getElementById(id);
@@ -18,13 +23,38 @@ const progress = element("upload-progress", HTMLProgressElement);
 let projects: PublicProject[] = [];
 let activeId: string | undefined;
 let retryDelete: { id: string; revision: number; title: string } | undefined;
+let voice: VoiceConnection | undefined;
+let voiceEnabled = false;
+let signedIn = false;
+let busy = 0;
+const startVoice = element("voice-start", HTMLButtonElement);
+const muteVoice = element("voice-mute", HTMLButtonElement);
+const stopVoice = element("voice-stop", HTMLButtonElement);
+const enableAudio = element("voice-audio", HTMLButtonElement);
+const voiceStatus = element("voice-status", HTMLParagraphElement);
+
+function updateVoiceControls(): void {
+  const active = voice?.active ?? false;
+  startVoice.disabled = !voiceEnabled || !signedIn || busy > 0 || active ||
+    projects.find((project) => project.id === choices.value)?.status !== "open";
+  muteVoice.hidden = stopVoice.hidden = !active;
+  muteVoice.disabled = !voice?.ready;
+  choices.disabled = active;
+  element("project-controls", HTMLFieldSetElement).disabled = active;
+}
 
 function message(text: string, error = false): void {
   status.textContent = text;
   status.dataset.error = String(error);
 }
 async function run(action: () => Promise<void>): Promise<void> {
-  const buttons = [...document.querySelectorAll("button")];
+  const buttons = [
+    ...document.querySelectorAll<HTMLButtonElement>(
+      "button:not([data-voice-control])",
+    ),
+  ];
+  busy++;
+  updateVoiceControls();
   buttons.forEach((button) => button.disabled = true);
   try {
     await action();
@@ -36,7 +66,9 @@ async function run(action: () => Promise<void>): Promise<void> {
       true,
     );
   } finally {
-    buttons.forEach((button) => button.disabled = false);
+    busy--;
+    if (!busy) buttons.forEach((button) => button.disabled = false);
+    updateVoiceControls();
   }
 }
 
@@ -50,6 +82,7 @@ await run(async () => {
     clientId: string;
     scope: string;
     redirectPath: string;
+    voiceEnabled: boolean;
   } = await configResponse.json();
   const client = new PublicClientApplication({
     auth: {
@@ -63,6 +96,10 @@ await run(async () => {
   });
   await client.initialize();
   await client.handleRedirectPromise();
+  voiceEnabled = config.voiceEnabled;
+  voiceStatus.textContent = voiceEnabled
+    ? "Choose an open project, then select Start talking."
+    : "Voice is not configured. You can still manage projects and sources.";
   async function token(): Promise<string> {
     const account = client.getAllAccounts()[0];
     if (!account) throw new Error("Sign in first");
@@ -92,7 +129,11 @@ await run(async () => {
     }
     return value;
   }
-  async function api(path: string, body?: unknown): Promise<unknown> {
+  async function api(
+    path: string,
+    body?: unknown,
+    signal?: AbortSignal,
+  ): Promise<unknown> {
     return await result(
       await fetch(path, {
         method: body === undefined ? "GET" : "POST",
@@ -101,6 +142,7 @@ await run(async () => {
           ...(body === undefined ? {} : { "content-type": "application/json" }),
         },
         body: body === undefined ? undefined : JSON.stringify(body),
+        signal,
       }),
     );
   }
@@ -118,6 +160,7 @@ await run(async () => {
         project.id === activeId ? "; active for voice" : ""
       }. A source cannot be replaced; create a new project instead.`
       : "No projects. Create one to attach a source.";
+    updateVoiceControls();
   }
   async function refresh(preferred = choices.value): Promise<void> {
     const [listing, state] = await Promise.all([
@@ -135,6 +178,8 @@ await run(async () => {
     }));
     if (projects.some((project) => project.id === preferred)) {
       choices.value = preferred;
+    } else if (activeId) {
+      choices.value = activeId;
     }
     details();
   }
@@ -147,6 +192,7 @@ await run(async () => {
   element("signin", HTMLButtonElement).onclick = () =>
     void run(async () => {
       await client.loginPopup({ scopes: [config.scope] });
+      signedIn = true;
       workspace.hidden = false;
       element("signout", HTMLButtonElement).hidden = false;
       await refresh();
@@ -154,7 +200,9 @@ await run(async () => {
     });
   element("signout", HTMLButtonElement).onclick = () =>
     void run(async () => {
+      await voice?.stop();
       await client.logoutPopup({ account: client.getAllAccounts()[0] });
+      signedIn = false;
       workspace.hidden = true;
       projects = [];
       choices.replaceChildren();
@@ -167,18 +215,63 @@ await run(async () => {
       await refresh();
       message("Projects refreshed.");
     });
-  element("select", HTMLButtonElement).onclick = () =>
-    void run(async () => {
-      await api(`/v1/projects/${chosen().id}/select`, {});
-      await refresh();
-      message("Active project saved. Start or resume LiveKit preview.");
-    });
+  voice = new VoiceConnection({
+    transport: () => new BrowserVoiceTransport(),
+    credentials: async (signal) => {
+      const project = chosen();
+      const session = parseVoiceSession(
+        await api("/v1/voice/session", {
+          projectId: project.id,
+          expectedRevision: project.revision,
+        }, signal),
+      );
+      signal.throwIfAborted();
+      activeId = session.project.id;
+      details();
+      return session;
+    },
+    active: (active) => {
+      if (!active) {
+        muteVoice.textContent = "Mute microphone";
+        muteVoice.setAttribute("aria-pressed", "false");
+      }
+      updateVoiceControls();
+    },
+    status: (text, error = false) => {
+      voiceStatus.textContent = text;
+      voiceStatus.dataset.error = String(error);
+    },
+    audioBlocked: (blocked) => enableAudio.hidden = !blocked,
+    changed: () => {
+      void refresh().then(() => {
+        if (voice?.active && activeId) choices.value = activeId;
+        details();
+      }).catch((error: unknown) => {
+        message(
+          error instanceof Error
+            ? error.message
+            : "Could not refresh saved project state.",
+          true,
+        );
+      });
+    },
+  });
+  startVoice.onclick = () => void voice?.start();
+  stopVoice.onclick = () => void voice?.stop();
+  enableAudio.onclick = () => void voice?.startAudio();
+  muteVoice.onclick = () => {
+    const muted = muteVoice.getAttribute("aria-pressed") !== "true";
+    muteVoice.setAttribute("aria-pressed", String(muted));
+    muteVoice.textContent = muted ? "Unmute microphone" : "Mute microphone";
+    void voice?.mute(muted);
+  };
+  globalThis.addEventListener("pagehide", () => void voice?.stop());
   form("create", async () => {
     const project = await api("/v1/projects", {
       title: element("title", HTMLInputElement).value,
     }) as PublicProject;
     await refresh(project.id);
-    message("Project created. Attach a source, then select it for voice.");
+    message("Project created. Attach a source, then select Start talking.");
   });
   form("url", async () => {
     const project = chosen();
@@ -255,6 +348,7 @@ await run(async () => {
     message("Project and its sources deleted.");
   });
   if (client.getAllAccounts().length) {
+    signedIn = true;
     workspace.hidden = false;
     element("signout", HTMLButtonElement).hidden = false;
     await refresh();

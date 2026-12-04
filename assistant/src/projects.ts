@@ -1,4 +1,19 @@
-import { sha256 } from "./documents.ts";
+import {
+  activateAddition,
+  type ActiveAddition,
+  type OriginalReference,
+  parseAddition,
+  parseReference,
+  sha256,
+} from "./documents.ts";
+import {
+  type AdditionHeader,
+  additionHeader,
+  instructionIdentity,
+  type InstructionReceipt,
+  parseInstructionChange,
+} from "./instruction-changes.ts";
+import { workingInstructions as buildWorkingInstructions } from "./working-instructions.ts";
 import {
   HttpError,
   requireRevision,
@@ -6,7 +21,11 @@ import {
   StorageConflict,
   StorageUncertain,
 } from "./errors.ts";
-import type { ObjectStore, StorageOptions } from "./storage.ts";
+import {
+  MAX_OBJECT_BYTES,
+  type ObjectStore,
+  type StorageOptions,
+} from "./storage.ts";
 import type { PatternReviewResult, PatternReviewStop } from "./preparation.ts";
 import {
   assertImportSettled,
@@ -83,6 +102,8 @@ export interface Project {
   sourceFence: SourceFence;
   source?: Source;
   preparationAttemptId?: string;
+  additions?: AdditionHeader[];
+  instructionReceipts?: InstructionReceipt[];
 }
 
 export interface PublicProject {
@@ -102,6 +123,12 @@ export interface PublicProject {
     available: boolean;
     preparation?: Source["preparation"];
   } | null;
+  instructionOutcome?: {
+    operationId: string;
+    resultingRevision: number;
+    modificationIds: string[];
+    additionId?: string;
+  };
 }
 
 export interface CheckedSource {
@@ -124,6 +151,33 @@ function assertId(id: string): void {
   if (!uuidPattern.test(id)) {
     throw new HttpError(400, "invalid_input", "Invalid project ID");
   }
+}
+
+function modification(
+  input: Record<string, unknown>,
+  timestamp: string,
+  id = crypto.randomUUID(),
+): Modification {
+  const strings = (value: unknown, field: string): string[] => {
+    if (!Array.isArray(value) || value.length > 20) {
+      throw new HttpError(
+        400,
+        "invalid_input",
+        `${field} must be an array of up to 20 items`,
+      );
+    }
+    return value.map((item) => requireText(item, field, 500));
+  };
+  return {
+    id,
+    location: requireText(input.location, "location", 200),
+    change: requireText(input.change, "change", 2000),
+    consequences: strings(input.consequences, "consequences"),
+    followUps: strings(input.pendingFollowUps, "pendingFollowUps").map(
+      (description) => ({ id: crypto.randomUUID(), description }),
+    ),
+    reportedAt: timestamp,
+  };
 }
 
 function publicProject(project: Project): PublicProject {
@@ -170,10 +224,20 @@ function markdown(project: Project): Uint8Array {
     ).join("\n");
     return `- ${entry.reportedAt} (${entry.location}): ${entry.change}\n${consequences}\n${followUps}`;
   }).join("\n") || "_No modifications reported._";
-  return encode(
+  const bytes = encode(
     `---\n${JSON.stringify(project)}\n---\n\n# ${project.title}\n\n` +
       `## Progress\n${progress}\n\n## Modifications\n${changes}\n`,
   );
+  const reserve =
+    (project.additions ?? []).filter((item) => item.active).length * 4096;
+  if (bytes.length + reserve > MAX_OBJECT_BYTES) {
+    throw new HttpError(
+      409,
+      "project_capacity",
+      "Project record capacity is exhausted; active-addition deactivation space is reserved",
+    );
+  }
+  return bytes;
 }
 
 function validFence(
@@ -183,7 +247,7 @@ function validFence(
   if (
     !value || typeof value !== "object" || !("open" in value) ||
     typeof value.open !== "boolean" || !("writes" in value) ||
-    !Array.isArray(value.writes) || value.writes.length > 1000
+    !Array.isArray(value.writes) || value.writes.length > 1001
   ) return false;
   const keys = new Set<string>();
   const ids = new Set<string>();
@@ -246,7 +310,77 @@ function parseRecord(bytes: Uint8Array): Project {
     ) {
       throw new Error("Invalid record header");
     }
-    return project as Project;
+    const result = project as Project;
+    const additions = result.additions === undefined ? [] : result.additions;
+    const receipts = result.instructionReceipts === undefined
+      ? []
+      : result.instructionReceipts;
+    if (
+      !Array.isArray(additions) || additions.length > 1000 ||
+      new Set(additions.map((item) => item.id)).size !== additions.length ||
+      additions.some((item) =>
+        !item || typeof item !== "object" ||
+        Object.keys(item).some((key) =>
+          ![
+            "id",
+            "category",
+            "sectionIds",
+            "projectWide",
+            "active",
+            "createdAt",
+            "modificationId",
+          ].includes(key)
+        ) ||
+        !uuidPattern.test(item.id) || !uuidPattern.test(item.modificationId) ||
+        !["correction", "adaptation"].includes(item.category) ||
+        typeof item.active !== "boolean" ||
+        typeof item.projectWide !== "boolean" ||
+        !Array.isArray(item.sectionIds) || item.sectionIds.length > 10 ||
+        item.sectionIds.some((id) => typeof id !== "string") ||
+        typeof item.createdAt !== "string" ||
+        !Number.isFinite(Date.parse(item.createdAt))
+      ) ||
+      !Array.isArray(receipts) || receipts.length > 3001 ||
+      new Set(receipts.map((item) => item.id)).size !== receipts.length ||
+      receipts.some((item) =>
+        !item || typeof item !== "object" ||
+        Object.keys(item).some((key) =>
+          ![
+            "id",
+            "expectedRevision",
+            "fingerprint",
+            "status",
+            "modificationIds",
+            "additionId",
+            "resultingRevision",
+          ].includes(key)
+        ) ||
+        !uuidPattern.test(item.id) ||
+        !Number.isSafeInteger(item.expectedRevision) ||
+        item.expectedRevision < 1 || !/^[a-f0-9]{64}$/.test(item.fingerprint) ||
+        !["pending", "published", "failed"].includes(item.status) ||
+        !Array.isArray(item.modificationIds) ||
+        item.modificationIds.length > 100 ||
+        item.modificationIds.some((id) => !uuidPattern.test(id)) ||
+        (item.additionId !== undefined && !uuidPattern.test(item.additionId)) ||
+        (item.status === "published" &&
+          (!Number.isSafeInteger(item.resultingRevision) ||
+            item.resultingRevision !== item.expectedRevision + 1 ||
+            !item.modificationIds.length))
+      ) ||
+      (result.status === "open" && (
+        additions.some((header) =>
+          !receipts.some((receipt) =>
+            receipt.status === "published" && receipt.additionId === header.id
+          )
+        ) ||
+        receipts.some((receipt) =>
+          receipt.status === "published" && receipt.additionId !== undefined &&
+          !additions.some((header) => header.id === receipt.additionId)
+        )
+      ))
+    ) throw new Error("Invalid instruction metadata");
+    return result;
   } catch {
     throw new HttpError(
       503,
@@ -514,36 +648,440 @@ export class Projects {
     id: string,
     revision: unknown,
     input: Record<string, unknown>,
+    channel: "page" | "voice" = "voice",
   ): Promise<PublicProject> {
     const { project, etag } = await this.load(id);
+    if (input.instructionChange !== undefined) {
+      return await this.changeInstructions(
+        project,
+        etag,
+        revision,
+        input,
+        channel,
+      );
+    }
     this.checkRevision(project, revision);
     if (project.status !== "open") {
       throw new HttpError(409, "project_closed", "Project is not open");
     }
-    const strings = (value: unknown, field: string): string[] => {
-      if (!Array.isArray(value) || value.length > 20) {
-        throw new HttpError(
-          400,
-          "invalid_input",
-          `${field} must be an array of up to 20 items`,
-        );
-      }
-      return value.map((item) => requireText(item, field, 500));
-    };
-    const entry: Modification = {
-      id: crypto.randomUUID(),
-      location: requireText(input.location, "location", 200),
-      change: requireText(input.change, "change", 2000),
-      consequences: strings(input.consequences, "consequences"),
-      followUps: strings(input.pendingFollowUps, "pendingFollowUps").map(
-        (description) => ({ id: crypto.randomUUID(), description }),
-      ),
-      reportedAt: this.now().toISOString(),
-    };
+    const entry = modification(input, this.now().toISOString());
     return await this.save({
       ...project,
       modifications: [...project.modifications, entry],
     }, etag);
+  }
+
+  private instructionOutcome(
+    project: Project,
+    receipt: InstructionReceipt,
+  ): PublicProject {
+    if (
+      receipt.status !== "published" || receipt.resultingRevision === undefined
+    ) {
+      throw new HttpError(
+        409,
+        "instruction_change_pending",
+        "Instruction change has no confirmed outcome",
+      );
+    }
+    return {
+      ...publicProject(project),
+      instructionOutcome: {
+        operationId: receipt.id,
+        resultingRevision: receipt.resultingRevision,
+        modificationIds: receipt.modificationIds,
+        ...(receipt.additionId ? { additionId: receipt.additionId } : {}),
+      },
+    };
+  }
+
+  private async failInstructionChange(
+    id: string,
+    operationId: string,
+    fingerprint: string,
+    error: unknown,
+    ownsRegistration = true,
+  ): Promise<PublicProject> {
+    const options = { signal: AbortSignal.timeout(10_000) };
+    for (let attempt = 0; attempt < 3; attempt++) {
+      let current: Awaited<ReturnType<Projects["load"]>>;
+      try {
+        current = await this.load(id, options);
+      } catch {
+        throw new HttpError(
+          502,
+          "instruction_save_uncertain",
+          "Could not reconcile the instruction change; retry the identical request",
+          { operationId },
+        );
+      }
+      const receipt = current.project.instructionReceipts?.find((item) =>
+        item.id === operationId
+      );
+      if (receipt && receipt.fingerprint !== fingerprint) {
+        throw new HttpError(
+          409,
+          "instruction_retry_conflict",
+          "This original revision has a different instruction-change request",
+          { operationId },
+        );
+      }
+      if (receipt?.status === "published") {
+        return this.instructionOutcome(current.project, receipt);
+      }
+      if (!receipt) {
+        if (error instanceof HttpError) throw error;
+        if (error instanceof StorageConflict) {
+          throw new HttpError(
+            409,
+            "revision_conflict",
+            "Project changed before instruction publication",
+            { currentRevision: current.project.revision },
+          );
+        }
+        throw new HttpError(
+          502,
+          "instruction_save_uncertain",
+          "No confirmed instruction change; reload before retrying the identical request",
+          { operationId },
+        );
+      }
+      if (!ownsRegistration && receipt.status === "pending") {
+        throw new HttpError(
+          409,
+          "instruction_change_pending",
+          "Instruction change is pending; retry the identical request without starting another writer",
+          { operationId },
+        );
+      }
+      if (receipt.status === "pending") {
+        try {
+          await this.store.put(
+            recordPath(id),
+            markdown({
+              ...current.project,
+              instructionReceipts: current.project.instructionReceipts!.map((
+                item,
+              ) =>
+                item.id === operationId ? { ...item, status: "failed" } : item
+              ),
+              sourceFence: {
+                ...current.project.sourceFence,
+                writes: current.project.sourceFence.writes.map((item) =>
+                  item.id === operationId
+                    ? { ...item, publication: "failed" }
+                    : item
+                ),
+              },
+            }),
+            "text/markdown",
+            { ifMatch: current.etag },
+            options,
+          );
+        } catch (failure) {
+          if (failure instanceof StorageConflict) continue;
+          throw new HttpError(
+            502,
+            "instruction_save_uncertain",
+            "Instruction publication could not be fenced; retry the identical request",
+            { operationId },
+          );
+        }
+      }
+      const write = current.project.sourceFence.writes.find((item) =>
+        item.id === operationId
+      );
+      if (write && write.cleanup !== "cleaned") {
+        try {
+          await sealSourceArtifacts(
+            this.store,
+            write.artifacts.map((item) => item.key),
+            options,
+          );
+          await this.updateSourceWrites(id, [operationId], {
+            cleanup: "cleaned",
+          }, options);
+        } catch {
+          throw new HttpError(
+            502,
+            "instruction_cleanup_pending",
+            "Instruction change was not published but staged cleanup is pending; retry the identical request",
+            { operationId },
+          );
+        }
+      }
+      const latest = (await this.load(id, options)).project;
+      if (latest.status !== "open" || !latest.sourceFence.open) {
+        throw new HttpError(409, "project_closed", "Source access is closed");
+      }
+      this.checkRevision(latest, receipt.expectedRevision);
+      if (error instanceof HttpError) throw error;
+      throw new HttpError(
+        502,
+        "instruction_change_failed",
+        "Instruction change failed; staged content was sealed and was not published",
+        { operationId },
+      );
+    }
+    throw new HttpError(
+      502,
+      "instruction_save_uncertain",
+      "Instruction change is still being reconciled; retry the identical request",
+      { operationId },
+    );
+  }
+
+  private async changeInstructions(
+    project: Project,
+    etag: string,
+    revision: unknown,
+    input: Record<string, unknown>,
+    channel: "page" | "voice",
+  ): Promise<PublicProject> {
+    const expectedRevision = requireRevision(revision);
+    const identity = instructionIdentity(
+      project.id,
+      expectedRevision,
+      input,
+      channel,
+    );
+    const previous = project.instructionReceipts?.find((item) =>
+      item.id === identity.id
+    );
+    if (previous) {
+      if (previous.fingerprint !== identity.fingerprint) {
+        throw new HttpError(
+          409,
+          "instruction_retry_conflict",
+          "This original revision already has a different instruction-change request",
+          { operationId: identity.id },
+        );
+      }
+      if (previous.status === "published") {
+        return this.instructionOutcome(project, previous);
+      }
+      const write = project.sourceFence.writes.find((item) =>
+        item.id === identity.id
+      );
+      if (
+        previous.status === "pending" && write &&
+        Date.parse(write.deadline) > this.now().getTime()
+      ) {
+        throw new HttpError(
+          409,
+          "instruction_change_pending",
+          "Instruction change is still pending; do not submit a new request",
+          { operationId: identity.id },
+        );
+      }
+      return await this.failInstructionChange(
+        project.id,
+        identity.id,
+        identity.fingerprint,
+        new HttpError(
+          409,
+          "instruction_change_failed",
+          "This attempt did not publish; reload and clarify before making a new change",
+          { operationId: identity.id },
+        ),
+      );
+    }
+    this.checkRevision(project, expectedRevision);
+    if (project.status !== "open" || !project.sourceFence.open) {
+      throw new HttpError(409, "project_closed", "Source access is closed");
+    }
+    const reference = await this.preparedReference(project);
+    const existing = await this.storedAdditions(project, reference);
+    const timestamp = this.now().toISOString();
+    const modificationId = crypto.randomUUID();
+    const change = parseInstructionChange(
+      input.instructionChange,
+      reference,
+      existing,
+      {
+        additionId: identity.id,
+        modificationId,
+      },
+      channel,
+      timestamp,
+    );
+    if (channel === "voice") await this.requireActive(project.id);
+    if ((project.instructionReceipts?.length ?? 0) >= 3001) {
+      throw new HttpError(
+        409,
+        "instruction_operation_limit",
+        "Instruction receipt capacity is exhausted",
+      );
+    }
+    const receipt: InstructionReceipt = {
+      ...identity,
+      expectedRevision,
+      status: "published",
+      modificationIds: [],
+      resultingRevision: project.revision + 1,
+    };
+    if (change.kind === "deactivate") {
+      if (
+        Object.keys(input).some((key) =>
+          !["expectedRevision", "instructionChange"].includes(key)
+        )
+      ) {
+        throw new HttpError(
+          400,
+          "invalid_input",
+          "Deactivation uses its scope/intent summary; omit separate modification notes and follow-ups",
+        );
+      }
+      const summaries = change.additionIds.map((id): Modification => ({
+        id: crypto.randomUUID(),
+        location: "instruction addition",
+        change: `Set aside addition ${id}: ${change.clarification}`,
+        consequences: [],
+        followUps: [],
+        reportedAt: timestamp,
+      }));
+      receipt.modificationIds = summaries.map((item) => item.id);
+      const updated: Project = {
+        ...project,
+        additions: project.additions!.map((item) =>
+          change.additionIds.includes(item.id)
+            ? { ...item, active: false }
+            : item
+        ),
+        modifications: [...project.modifications, ...summaries],
+        instructionReceipts: [...(project.instructionReceipts ?? []), receipt],
+      };
+      try {
+        const saved = await this.save(updated, etag);
+        return {
+          ...saved,
+          instructionOutcome:
+            this.instructionOutcome(updated, receipt).instructionOutcome,
+        };
+      } catch (error) {
+        return await this.failInstructionChange(
+          project.id,
+          identity.id,
+          identity.fingerprint,
+          error,
+        );
+      }
+    }
+    const entry = modification(input, timestamp, modificationId);
+    receipt.modificationIds = [entry.id];
+    const activated = activateAddition(existing, change.record);
+    const bytes = encode(JSON.stringify(change.record));
+    const key = `${sourcePrefix(project.id)}${identity.id}/addition.json`;
+    const write: SourceWrite = {
+      id: identity.id,
+      expectedRevision,
+      deadline: new Date(this.now().getTime() + 105_000).toISOString(),
+      artifacts: [{ key, size: bytes.length, sha256: sha256(bytes) }],
+      publication: "pending",
+      cleanup: "pending",
+    };
+    const additionBytes = project.sourceFence.writes.flatMap((item) =>
+      item.artifacts
+    )
+      .filter((item) => item.key.endsWith("/addition.json"))
+      .reduce((sum, item) => sum + item.size, bytes.length);
+    if (additionBytes > 64 * 1024 * 1024) {
+      throw new HttpError(
+        409,
+        "addition_data_limit",
+        "Addition data exceeds the 64 MiB limit",
+      );
+    }
+    receipt.additionId = change.record.id;
+    const published: Project = {
+      ...project,
+      additions: activated.map((item) =>
+        additionHeader(item.record, item.active)
+      ),
+      modifications: [...project.modifications, entry],
+      instructionReceipts: [...(project.instructionReceipts ?? []), receipt],
+    };
+    const registered: Project = {
+      ...project,
+      instructionReceipts: [...(project.instructionReceipts ?? []), {
+        ...receipt,
+        status: "pending",
+        resultingRevision: undefined,
+      }],
+      sourceFence: registerSourceWrite(project.sourceFence, write),
+    };
+    // Reserve capacity for the final commit before writing source content.
+    markdown({ ...published, sourceFence: registered.sourceFence });
+    const options = { signal: AbortSignal.timeout(95_000) };
+    let ownsRegistration = false;
+    try {
+      await this.store.put(
+        recordPath(project.id),
+        markdown(registered),
+        "text/markdown",
+        { ifMatch: etag },
+        options,
+      );
+      ownsRegistration = true;
+      const verify = async () => {
+        if (channel === "voice") await this.requireActive(project.id);
+        const current = await this.load(project.id, options);
+        this.checkRevision(current.project, expectedRevision);
+        assertSourceWrite(current.project.sourceFence, identity.id, this.now());
+        if (
+          current.project.status !== "open" ||
+          current.project.instructionReceipts?.find((item) =>
+              item.id === identity.id
+            )?.status !== "pending"
+        ) {
+          throw new HttpError(
+            409,
+            "project_closed",
+            "Instruction publication is closed",
+          );
+        }
+        return current;
+      };
+      await writeSourceArtifact(
+        this.store,
+        write.artifacts[0],
+        bytes,
+        "application/json",
+        async () => {
+          await verify();
+        },
+        options,
+      );
+      const current = await verify();
+      const final: Project = {
+        ...published,
+        sourceFence: {
+          ...current.project.sourceFence,
+          writes: current.project.sourceFence.writes.map((item) =>
+            item.id === identity.id
+              ? { ...item, publication: "published" }
+              : item
+          ),
+        },
+        instructionReceipts: current.project.instructionReceipts!.map((item) =>
+          item.id === identity.id ? receipt : item
+        ),
+      };
+      const saved = await this.save(final, current.etag, options);
+      return {
+        ...saved,
+        instructionOutcome:
+          this.instructionOutcome(final, receipt).instructionOutcome,
+      };
+    } catch (error) {
+      return await this.failInstructionChange(
+        project.id,
+        identity.id,
+        identity.fingerprint,
+        error,
+        ownsRegistration,
+      );
+    }
   }
 
   async applyFollowUp(
@@ -790,6 +1328,210 @@ export class Projects {
     }
     this.checkRevision(current, project.revision);
     return { text: decode(stored.bytes), revision: project.revision };
+  }
+
+  private async preparedReference(
+    project: Project,
+  ): Promise<OriginalReference> {
+    if (
+      project.status !== "open" || !project.sourceFence.open ||
+      !project.source?.available
+    ) {
+      throw new HttpError(404, "not_found", "No usable source is attached");
+    }
+    const source = project.source;
+    if (!source.referencePath) {
+      throw new HttpError(
+        409,
+        "working_instructions_unavailable",
+        "This source has no prepared reference; the original-read API is unchanged",
+      );
+    }
+    const artifact = project.sourceFence.writes.filter((write) =>
+      write.publication === "published"
+    ).flatMap((write) => write.artifacts).find((artifact) =>
+      artifact.key === source.referencePath
+    );
+    if (!artifact) {
+      throw new HttpError(
+        503,
+        "invalid_source",
+        "Prepared reference ownership is missing",
+      );
+    }
+    const stored = await this.store.get(artifact.key);
+    if (
+      !stored || stored.bytes.length !== artifact.size ||
+      sha256(stored.bytes) !== artifact.sha256
+    ) {
+      throw new HttpError(
+        503,
+        "invalid_source",
+        "Prepared reference failed its integrity check",
+      );
+    }
+    let reference: OriginalReference;
+    try {
+      reference = parseReference(JSON.parse(decode(stored.bytes)));
+    } catch (error) {
+      if (
+        !(error instanceof HttpError) && !(error instanceof SyntaxError) &&
+        !(error instanceof TypeError)
+      ) throw error;
+      throw new HttpError(
+        503,
+        "invalid_source",
+        "Stored prepared reference is invalid",
+      );
+    }
+    if (
+      reference.kind !== source.kind ||
+      reference.textSha256 !== source.digest ||
+      (reference.kind === "pdf" &&
+        reference.sourceSha256 !== source.pdfDigest)
+    ) {
+      throw new HttpError(
+        503,
+        "invalid_source",
+        "Prepared reference does not match the attached source",
+      );
+    }
+    return reference;
+  }
+
+  private async storedAdditions(
+    project: Project,
+    reference: OriginalReference,
+  ): Promise<ActiveAddition[]> {
+    const result: ActiveAddition[] = [];
+    for (const header of project.additions ?? []) {
+      const key = `${sourcePrefix(project.id)}${header.id}/addition.json`;
+      const write = project.sourceFence.writes.find((item) =>
+        item.id === header.id && item.publication === "published"
+      );
+      const artifact = write?.artifacts.find((item) => item.key === key);
+      const stored = artifact ? await this.store.get(key) : null;
+      if (
+        !artifact || !stored || stored.bytes.length !== artifact.size ||
+        sha256(stored.bytes) !== artifact.sha256
+      ) {
+        throw new HttpError(
+          503,
+          "invalid_addition",
+          "Stored addition failed its ownership or integrity check",
+        );
+      }
+      try {
+        const record = parseAddition(
+          JSON.parse(decode(stored.bytes)),
+          reference,
+          result.map((item) => item.record),
+        );
+        if (
+          JSON.stringify(additionHeader(record, header.active)) !==
+            JSON.stringify(header) ||
+          !project.modifications.some((item) =>
+            item.id === record.modificationId
+          )
+        ) {
+          throw new HttpError(
+            503,
+            "invalid_addition",
+            "Addition metadata does not match its immutable record",
+          );
+        }
+        result.push({ record, active: header.active });
+      } catch (error) {
+        if (
+          !(error instanceof HttpError) && !(error instanceof SyntaxError) &&
+          !(error instanceof TypeError)
+        ) throw error;
+        throw new HttpError(
+          503,
+          "invalid_addition",
+          "Stored addition is invalid",
+        );
+      }
+    }
+    return result;
+  }
+
+  async workingInstructions(
+    id: string,
+    input: {
+      expectedRevision?: unknown;
+      sectionIds?: string[];
+      notesCursor?: string;
+      additionsCursor?: string;
+      activeOnly?: boolean;
+    } = {},
+  ) {
+    const { project } = await this.load(id);
+    if (
+      input.expectedRevision !== undefined || input.sectionIds !== undefined ||
+      input.notesCursor !== undefined || input.additionsCursor !== undefined
+    ) this.checkRevision(project, input.expectedRevision);
+    const reference = await this.preparedReference(project);
+    const additions = await this.storedAdditions(project, reference);
+    const cursor = input.notesCursor ?? "0";
+    const offset = Number(cursor);
+    if (
+      !/^(0|[1-9]\d*)$/.test(cursor) || !Number.isSafeInteger(offset) ||
+      offset % 20 !== 0 ||
+      (offset !== 0 && offset >= project.modifications.length)
+    ) {
+      throw new HttpError(400, "invalid_cursor", "Invalid notes cursor");
+    }
+    const view = buildWorkingInstructions(
+      reference,
+      additions,
+      input.sectionIds,
+    );
+    const additionsOffset = Number(input.additionsCursor ?? "0");
+    if (
+      !/^(0|[1-9]\d*)$/.test(input.additionsCursor ?? "0") ||
+      !Number.isSafeInteger(additionsOffset) || additionsOffset % 20 !== 0 ||
+      (additionsOffset !== 0 && additionsOffset >= view.activeAdditions.length)
+    ) throw new HttpError(400, "invalid_cursor", "Invalid additions cursor");
+    const result = {
+      projectId: id,
+      revision: project.revision,
+      mode: input.sectionIds ? "sections" as const : "index" as const,
+      ...view,
+      activeAdditions: view.activeAdditions.slice(
+        additionsOffset,
+        additionsOffset + 20,
+      ),
+      additionsNextCursor: additionsOffset + 20 < view.activeAdditions.length
+        ? String(additionsOffset + 20)
+        : null,
+      additionHeaders: project.additions ?? [],
+      defaultSizeId: null,
+      progress: project.progress.at(-1) ?? null,
+      notes: {
+        items: project.modifications.slice(offset, offset + 20),
+        nextCursor: offset + 20 < project.modifications.length
+          ? String(offset + 20)
+          : null,
+      },
+    };
+    if (encode(JSON.stringify(result)).length > 1024 * 1024) {
+      throw new HttpError(
+        413,
+        "working_response_limit",
+        "Working instructions exceed the 1 MiB response limit; request a narrower scope",
+      );
+    }
+    if (input.activeOnly) await this.requireActive(id);
+    const current = (await this.load(id)).project;
+    if (
+      current.status !== "open" || !current.sourceFence.open ||
+      !current.source?.available
+    ) {
+      throw new HttpError(404, "not_found", "Source access is closed");
+    }
+    this.checkRevision(current, project.revision);
+    return result;
   }
 
   async beginPreparation(
@@ -1220,6 +1962,7 @@ export class Projects {
       : await this.save({
         ...project,
         status: "completed",
+        additions: undefined,
         sourceFence: { ...project.sourceFence, open: false },
         source: project.source
           ? { ...project.source, available: false }
@@ -1270,6 +2013,7 @@ export class Projects {
           markdown({
             ...project,
             status: "deleting",
+            additions: undefined,
             sourceFence: { ...project.sourceFence, open: false },
             revision: project.revision + 1,
             updatedAt: this.now().toISOString(),

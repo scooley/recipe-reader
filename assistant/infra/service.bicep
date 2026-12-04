@@ -42,6 +42,25 @@ param assistantApiToken string
 @description('Optional old token during rotation only. Empty removes previous-token acceptance.')
 param assistantApiTokenPrevious string = ''
 
+@description('Optional secure WebSocket origin. Supply all four LiveKit connection settings to enable integrated voice.')
+param livekitUrl string = ''
+
+@secure()
+@description('LiveKit project API key. Keep it in the vault and pass through the deployment process environment.')
+param livekitApiKey string = ''
+
+@secure()
+@description('LiveKit project API secret. Never store it in parameter files or outputs.')
+param livekitApiSecret string = ''
+
+@description('Explicit SDK agent dispatch name, matching LIVEKIT_AGENT_NAME in the Python worker.')
+param livekitAgentName string = ''
+
+@description('Explicit deployment to dispatch to. Use local only when intentionally connecting to a local worker.')
+@minLength(1)
+@maxLength(64)
+param livekitAgentDeployment string = 'production'
+
 @description('Enable only for the synthetic LiveKit header proof; disable before private sources.')
 param enableAuthProbe bool = false
 
@@ -59,6 +78,7 @@ module infrastructure './main.bicep' = {
 }
 
 var suffix = uniqueString(resourceGroup().id, namePrefix)
+var livekitConfigured = !empty(livekitUrl) || !empty(livekitApiKey) || !empty(livekitApiSecret) || !empty(livekitAgentName) || livekitAgentDeployment != 'production'
 
 resource identity 'Microsoft.ManagedIdentity/userAssignedIdentities@2023-01-31' existing = {
   name: '${namePrefix}-identity-${suffix}'
@@ -105,7 +125,19 @@ resource app 'Microsoft.App/containerApps@2025-01-01' = {
                 name: 'assistant-api-token-previous'
                 value: assistantApiTokenPrevious
               }
+            ],
+        livekitConfigured
+          ? [
+              {
+                name: 'livekit-api-key'
+                value: livekitApiKey
+              }
+              {
+                name: 'livekit-api-secret'
+                value: livekitApiSecret
+              }
             ]
+          : []
       )
     }
     template: {
@@ -180,7 +212,31 @@ resource app 'Microsoft.App/containerApps@2025-01-01' = {
                     name: 'ASSISTANT_API_TOKEN_PREVIOUS'
                     secretRef: 'assistant-api-token-previous'
                   }
+                ],
+            livekitConfigured
+              ? [
+                  {
+                    name: 'LIVEKIT_URL'
+                    value: livekitUrl
+                  }
+                  {
+                    name: 'LIVEKIT_API_KEY'
+                    secretRef: 'livekit-api-key'
+                  }
+                  {
+                    name: 'LIVEKIT_API_SECRET'
+                    secretRef: 'livekit-api-secret'
+                  }
+                  {
+                    name: 'LIVEKIT_AGENT_NAME'
+                    value: livekitAgentName
+                  }
+                  {
+                    name: 'LIVEKIT_AGENT_DEPLOYMENT'
+                    value: livekitAgentDeployment
+                  }
                 ]
+              : []
           )
           probes: [
             {
