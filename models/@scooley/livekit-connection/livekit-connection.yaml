@@ -1,0 +1,11 @@
+type: '@scooley/livekit-connection'
+typeVersion: 2026.12.04.1
+id: eecf5f50-b143-4cff-8ab1-231840188779
+name: livekit-connection
+version: 1
+tags: {}
+globalArguments:
+  url: '${{ vault.get(default, LIVEKIT_URL) }}'
+  apiKey: '${{ vault.get(default, LIVEKIT_API_KEY) }}'
+  apiSecret: '${{ vault.get(default, LIVEKIT_API_SECRET) }}'
+methods: {}

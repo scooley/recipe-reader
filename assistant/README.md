@@ -13,9 +13,11 @@ operations are supported. This checkout is not an Azure deployment.
 
 ## Where to add your information
 
-Copy `.env.example` to `.env` inside `assistant/` for local configuration. In
-Azure, set the same names as Container App environment variables, using secret
-references for bearer tokens. Do not send secrets in chat or commit `.env`.
+Use an ignored `.env` inside `assistant/` for local **configuration**, not
+credentials. Fill in the Entra IDs and storage settings there. For voice,
+also set the agent name and matching deployment. Use the
+[local vault handoff](#local-vault-handoff) for the LiveKit URL and credentials.
+Do not send secrets in chat. Azure uses Container App secret references instead.
 
 For the document service's [Bicep deployment](#azure-deployment-with-bicep),
 supply the Entra IDs, image tag, and service token. Bicep wires up storage,
@@ -92,6 +94,77 @@ paste a token into chat or put its literal value in a command, parameter file,
 or `.env` file. The deployment instructions below retrieve it into a temporary
 process environment without displaying it. Container Apps and LiveKit still need
 their own runtime secret copies; neither can read your local vault.
+
+### Local vault handoff
+
+From `assistant/`, create the config once without overwriting an existing file:
+
+```sh
+(umask 077; set -C; cat .env.example > .env)
+```
+
+For voice, keep the project's `wss://` origin under `LIVEKIT_URL` in the
+same vault as its key pair so the connection check, backend, and worker
+use one source of configuration. Check `swamp vault list-keys default --repo-dir ..` first. For each
+missing entry, run its command **in your own terminal** and paste the
+value only at the hidden prompt. Reuse the service token already shared with
+the backend; adding LiveKit keys is not a token rotation.
+
+```sh
+swamp vault put default LIVEKIT_URL --repo-dir ..
+swamp vault put default LIVEKIT_API_KEY --repo-dir ..
+swamp vault put default LIVEKIT_API_SECRET --repo-dir ..
+```
+
+Check the credentials against the configured LiveKit Cloud project, from
+`assistant/`:
+
+```sh
+swamp behavior run livekit-connection check --repo-dir ..
+```
+
+The check performs an authenticated room lookup filtered to a random name. It
+doesn't create a room, register an agent, or use inference. A successful
+`connection` resource contains only `authenticated` and `checkedAt`; a failed
+request fails the run. This checks API access, not browser audio or dispatch.
+
+For a voice-enabled local launch, use the following subshell from `assistant/`.
+It keeps credentials out of command arguments and stops if a read fails.
+For a backend **without voice**, omit the `LIVEKIT_` assignments/export and leave the
+LiveKit settings in `.env` commented out.
+
+```sh
+(
+  set +x
+  set -e
+  set -o pipefail
+  from_vault() {
+    swamp vault read-secret default "$1" --repo-dir .. --force --json |
+      jq -er '.value | select(type == "string" and length > 0 and test("^[^[:space:]]+$"))'
+  }
+  ASSISTANT_API_TOKEN="$(from_vault ASSISTANT_API_TOKEN)"
+  export ASSISTANT_API_TOKEN
+  LIVEKIT_URL="$(from_vault LIVEKIT_URL)"
+  LIVEKIT_API_KEY="$(from_vault LIVEKIT_API_KEY)"
+  LIVEKIT_API_SECRET="$(from_vault LIVEKIT_API_SECRET)"
+  export LIVEKIT_URL LIVEKIT_API_KEY LIVEKIT_API_SECRET
+  exec deno task start:env
+)
+```
+
+To start the **Docker voice worker** instead, use the same subshell and replace
+the final `exec` line with the two lines below. Its ignored `.env.local` should
+contain only the worker's non-secret settings (see the [worker
+guide](../voice-agent/README.md#live-worker-opt-in)). Compose takes the URL and
+credentials from the process environment by name. Don't print the environment,
+dump Docker inspection output, or mount the vault into a container. Anyone
+with Docker daemon access can inspect a running container's environment.
+
+```sh
+cd ../voice-agent
+exec docker compose --profile live run --rm --build \
+  -e ASSISTANT_API_TOKEN -e LIVEKIT_URL -e LIVEKIT_API_KEY -e LIVEKIT_API_SECRET worker
+```
 
 ## Azure deployment with Bicep
 

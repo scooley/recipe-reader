@@ -27,17 +27,21 @@ changes; there is no image archive to check in or registry to publish to.
 
 For a real browser trial, first configure the signed-in backend as described
 below. Copy `.env.example` to `.env.local` if you don't already have one.
-Populate it through your existing secret-handling process: use the same
-LiveKit project as the backend, its existing service token, and the supported
-model and voice IDs selected for the trial. `ASSISTANT_URL` must be reachable
+Use it for the assistant URL and the supported model and voice IDs selected
+for the trial. The local vault supplies the same LiveKit URL and credentials
+as the backend. `ASSISTANT_URL` must be reachable
 from the worker. Use an HTTPS backend origin; `localhost` inside a container
 is the container itself. Do not send the service token over plain HTTP to a
 Docker hostname.
 
-From `voice-agent/`, start the worker in the foreground:
+Use the [local vault handoff](../assistant/README.md#local-vault-handoff)
+with its Docker invocation to start the worker in the foreground. With the
+URL and credentials already exported in that subshell, the command from
+`voice-agent/` is:
 
 ```sh
-docker compose --profile live run --rm --build worker
+docker compose --profile live run --rm --build \
+  -e ASSISTANT_API_TOKEN -e LIVEKIT_URL -e LIVEKIT_API_KEY -e LIVEKIT_API_SECRET worker
 ```
 
 This uses the same image as the tests, with the normal SDK worker entrypoint
